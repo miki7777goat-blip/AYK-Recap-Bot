@@ -322,3 +322,171 @@ def build_admin_control_text():
                 f"   └ App:{a_app} | Rej:{a_rej} | Reply:{a_rep}"
             )
     return "\n".join(lines)
+# ==================== BOT HANDLERS ====================
+@bot.message_handler(commands=['cancel'])
+def handle_cancel(message):
+    user_states.pop(message.from_user.id, None)
+    bot.reply_to(
+        message,
+        "✅ လက်ရှိလုပ်ဆောင်ချက်ကို ပယ်ဖျက်လိုက်ပါပြီ။",
+        reply_markup=main_menu_keyboard(message.from_user.id)
+    )
+
+@bot.message_handler(commands=['start'])
+def handle_start(message):
+    user_id = message.from_user.id
+    if is_banned(user_id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+
+    track_user(message.from_user)
+
+    args = message.text.split()
+    if len(args) > 1 and args[1].startswith("ref_"):
+        referrer = args[1].replace("ref_", "")
+        if str(user_id) not in bot_data["referrals"] and referrer != str(user_id):
+            bot_data["referrals"][str(user_id)] = referrer
+            save_data(bot_data)
+
+    template = bot_data["notifications"].get("welcome_msg", DEFAULT_DATA["notifications"]["welcome_msg"])
+    try:
+        welcome_text = template.format(
+            first_name=message.from_user.first_name or "",
+            full_name=message.from_user.full_name or "",
+            username=message.from_user.username or "none",
+            user_id=user_id
+        )
+    except Exception:
+        welcome_text = template
+
+    bot.send_message(message.chat.id, welcome_text, reply_markup=main_menu_keyboard(user_id))
+
+@bot.message_handler(func=lambda msg: msg.chat.type == "private" and msg.text == "📜 Policy")
+def handle_policy(message):
+    if is_banned(message.from_user.id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+    track_user(message.from_user)
+    policy_txt = bot_data["notifications"].get("policy_msg", DEFAULT_DATA["notifications"]["policy_msg"])
+    bot.send_message(message.chat.id, policy_txt)
+
+@bot.message_handler(func=lambda msg: msg.chat.type == "private" and msg.text == "👤 Profile")
+def handle_profile(message):
+    if is_banned(message.from_user.id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+    track_user(message.from_user)
+    uid = message.from_user.id
+    ref_count = sum(1 for r in bot_data.get("referrals", {}).values() if str(r) == str(uid))
+    txt = (
+        f"👤 <b>သင့် Profile အချက်အလက်</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━\n"
+        f"• Telegram ID: <code>{uid}</code>\n"
+        f"• Name: {message.from_user.full_name}\n"
+        f"• Username: @{message.from_user.username or 'မရှိပါ'}\n"
+        f"• Referrals: <b>{ref_count}</b> ယောက်\n\n"
+        f"<i>မှတ်ချက် - Web App ပေါ်တွင် Plan အခြေအနေကို စစ်ဆေးနိုင်ပါသည်။</i>"
+    )
+    bot.send_message(message.chat.id, txt)
+
+@bot.message_handler(func=lambda msg: msg.chat.type == "private" and msg.text in ("💬 Chat with Admin", "💬 Support"))
+def handle_chat_with_admin(message):
+    user_id = message.from_user.id
+    if is_banned(user_id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+    track_user(message.from_user)
+    support_user = bot_data["settings"].get("support_username", "boostmmowner")
+    prompt = bot_data["notifications"].get("support_prompt", DEFAULT_DATA["notifications"]["support_prompt"])
+    user_states[user_id] = {"step": "WAITING_SUPPORT_MSG"}
+    bot.send_message(
+        message.chat.id,
+        f"💬 <b>Support & Admin Contact</b>\n\n{prompt}\n✉️ Contact: @{support_user}\n<i>(ပယ်ဖျက်ရန် /cancel)</i>"
+    )
+
+@bot.message_handler(func=lambda msg: msg.chat.type == "private" and msg.text == "👥 Referral")
+def handle_referral(message):
+    if is_banned(message.from_user.id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+    track_user(message.from_user)
+    st = bot_data["settings"]
+    bot_info = bot.get_me()
+    ref_link = f"https://t.me/{bot_info.username}?start=ref_{message.from_user.id}"
+    ref_count = sum(1 for r in bot_data.get("referrals", {}).values() if str(r) == str(message.from_user.id))
+    txt = (
+        f"👥 <b>သင့် Referral အချက်အလက်</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━\n"
+        f"• ဖိတ်ခေါ်ပြီးသူ: <b>{ref_count}</b> ယောက်\n"
+        f"• Ref Rate: {st.get('ref_rate')}\n"
+        f"• Pro Target: {st.get('pro_ref_target')} | VIP Target: {st.get('vip_ref_target')}\n\n"
+        f"<b>Referral Link:</b>\n<code>{ref_link}</code>"
+    )
+    bot.send_message(message.chat.id, txt)
+
+# ==================== SUPPORT CHAT FORWARD & ADMIN REPLY ====================
+@bot.message_handler(
+    func=lambda msg: msg.chat.type == "private"
+    and user_states.get(msg.from_user.id, {}).get("step") == "WAITING_SUPPORT_MSG"
+)
+def handle_user_support_message(message):
+    user_id = message.from_user.id
+    if is_banned(user_id):
+        user_states.pop(user_id, None)
+        return
+
+    user_states.pop(user_id, None)
+    text_body = (message.text or "").strip()
+    uname = f"@{message.from_user.username}" if message.from_user.username else "none"
+    admin_msg_txt = (
+        "❓ <b>User မေးခွန်း / စကားပြောမှု</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        f"• Name: {message.from_user.full_name} ({uname})\n"
+        f"• UserID: <code>{user_id}</code>\n"
+        f"• Message: {text_body}"
+    )
+
+    if ADMIN_GROUP_ID != 0:
+        sent = bot.send_message(
+            ADMIN_GROUP_ID,
+            admin_msg_txt,
+            message_thread_id=SUPPORT_TOPIC_ID if SUPPORT_TOPIC_ID else None
+        )
+        support_threads[sent.message_id] = user_id
+        bot.reply_to(message, "✅ သင့်မက်ဆေ့ခ်ျကို Admin ထံ ပို့ပြီးပါပြီ။ ပြန်ကြားစာကို ဤနေရာမှ တစ်ဆင့် ရရှိပါမည်။")
+    else:
+        bot.reply_to(message, "⚠️ Admin Group ID မသတ်မှတ်ရသေးပါ။")
+
+@bot.message_handler(
+    func=lambda msg: msg.chat.id == ADMIN_GROUP_ID
+    and msg.reply_to_message is not None
+    and not (msg.text or "").startswith("/")
+)
+def handle_admin_group_reply(message):
+    if not has_admin_perm(message.from_user.id, "can_reply_support"):
+        bot.reply_to(message, "🚫 သင့်တွင် User Support စာများကို ပြန်ဖြေခွင့် မရှိပါ။")
+        return
+
+    replied_id = message.reply_to_message.message_id
+    target_uid = support_threads.get(replied_id)
+
+    if not target_uid and message.reply_to_message.text:
+        m = re.search(r"UserID:\s*(\d+)", message.reply_to_message.text)
+        if m:
+            target_uid = int(m.group(1))
+
+    if not target_uid:
+        return
+
+    reply_text = (message.text or "").strip()
+    if not reply_text:
+        return
+
+    try:
+        bot.send_message(
+            target_uid,
+            f"💬 <b>Admin ပြန်ကြားစာ</b>\n━━━━━━━━━━━━━━━━━━━\n{reply_text}"
+        )
+        bot.reply_to(message, "✅ User ထံ ပြန်ပို့ ပြီးပါပြီ။")
+    except Exception as e:
+        bot.reply_to(message, f"⚠️ User ထံ ပို့၍မရပါ: <code>{e}</code>")
