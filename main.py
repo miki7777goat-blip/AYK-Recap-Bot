@@ -60,11 +60,11 @@ DEFAULT_DATA = {
             "can_reject": True,
             "can_reply_support": True
         },
-        "admins": {}  # { str(admin_id): {"name": ..., "can_approve": True, "can_reject": True, "can_reply_support": True} }
+        "admins": {}
     },
-    "known_users": {},   # { str(user_id): {"name": ..., "username": ..., "last_seen": ...} }
-    "banned_users": [],  # [ int(user_id), ... ]
-    "referrals": {}      # { str(user_id): str(referrer_id) }
+    "known_users": {},
+    "banned_users": [],
+    "referrals": {}
 }
 
 def load_data():
@@ -99,9 +99,9 @@ def save_data(data):
         print(f"Error saving data: {e}")
 
 bot_data = load_data()
-user_states = {}      # { user_id: {"step": ..., ...} }
-pending_requests = {} # { req_id: {"user_id": ..., "email": ..., "name": ..., "username": ...} }
-support_threads = {}  # { group_msg_id: user_id }
+user_states = {}
+pending_requests = {}
+support_threads = {}
 
 def track_user(user):
     if not user:
@@ -117,11 +117,6 @@ def track_user(user):
 def is_banned(user_id: int) -> bool:
     return int(user_id) in bot_data.get("banned_users", [])
 
-def is_admin_user(user_id: int) -> bool:
-    if int(user_id) == OWNER_ID:
-        return True
-    return str(user_id) in bot_data.get("admin_config", {}).get("admins", {})
-
 def has_admin_perm(user_id: int, perm_key: str) -> bool:
     if int(user_id) == OWNER_ID:
         return True
@@ -132,7 +127,6 @@ def has_admin_perm(user_id: int, perm_key: str) -> bool:
         return False
     if uid_str in admins:
         return bool(admins[uid_str].get(perm_key, True))
-    # If message is sent in ADMIN_GROUP_ID by someone not explicitly listed, fall back to global permission
     return bool(global_perms.get(perm_key, True))
 
 # ==================== WEBHOOK INTEGRATION ====================
@@ -166,7 +160,6 @@ def call_subscription_webhook(email: str, plan: str, duration_days: int = 30):
         return {"success": False, "error": data.get("error", f"HTTP {res.status_code}")}
     except Exception as e:
         return {"success": False, "error": str(e)}
-
 # ==================== KEYBOARDS ====================
 def main_menu_keyboard(user_id: int):
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
@@ -180,3 +173,321 @@ def main_menu_keyboard(user_id: int):
     if user_id == OWNER_ID:
         markup.add(types.KeyboardButton("⚙️ Owner Menu"))
     return markup
+
+def owner_inline_keyboard():
+    st = bot_data["settings"]
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("💳 Edit KPay", callback_data="owner_set_kpay"),
+        types.InlineKeyboardButton("🌊 Edit Wave", callback_data="owner_set_wave"),
+        types.InlineKeyboardButton("📝 Edit Pay Note", callback_data="owner_set_payment_note"),
+        types.InlineKeyboardButton("💰 Edit Pro Price", callback_data="owner_set_pro_price"),
+        types.InlineKeyboardButton("👑 Edit VIP Price", callback_data="owner_set_vip_price"),
+        types.InlineKeyboardButton(f"🎯 Ref Rate ({st.get('ref_rate')})", callback_data="owner_set_ref_rate"),
+        types.InlineKeyboardButton(f"🏆 Pro/VIP Ref ({st.get('pro_ref_target')}/{st.get('vip_ref_target')})", callback_data="owner_set_ref_targets"),
+        types.InlineKeyboardButton("👥 User Control", callback_data="uc_menu"),
+        types.InlineKeyboardButton("🔔 Notification Mgmt", callback_data="notif_menu"),
+        types.InlineKeyboardButton("🛡️ Admin Control", callback_data="adm_menu"),
+        types.InlineKeyboardButton("📢 Send Broadcast", callback_data="owner_broadcast"),
+        types.InlineKeyboardButton("📞 Edit Support", callback_data="owner_set_support"),
+        types.InlineKeyboardButton("📋 View Settings", callback_data="owner_view_settings"),
+        types.InlineKeyboardButton("🏠 Main Menu", callback_data="owner_main_menu")
+    )
+    return markup
+
+def notification_mgmt_keyboard():
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("👋 Edit Welcome Msg", callback_data="notif_edit_welcome_msg"),
+        types.InlineKeyboardButton("💎 Edit Buy Plan Msg", callback_data="notif_edit_buy_plan_msg"),
+        types.InlineKeyboardButton("📝 Edit KPay/Wave Note", callback_data="notif_edit_payment_note"),
+        types.InlineKeyboardButton("💬 Edit Support Prompt", callback_data="notif_edit_support_prompt"),
+        types.InlineKeyboardButton("✨ Edit Plan Update Msg", callback_data="notif_edit_plan_update_msg"),
+        types.InlineKeyboardButton("📜 Edit Policy Msg", callback_data="notif_edit_policy_msg"),
+        types.InlineKeyboardButton("⬅️ Back to Owner Panel", callback_data="owner_back_main")
+    )
+    return markup
+
+def user_control_keyboard():
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("🔍 Lookup User ID", callback_data="uc_lookup"),
+        types.InlineKeyboardButton("🚫 Ban User ID", callback_data="uc_ban"),
+        types.InlineKeyboardButton("✅ Unban User ID", callback_data="uc_unban"),
+        types.InlineKeyboardButton("📋 Banned List", callback_data="uc_banned_list"),
+        types.InlineKeyboardButton("⬅️ Back to Owner Panel", callback_data="owner_back_main")
+    )
+    return markup
+
+def admin_control_keyboard():
+    g = bot_data["admin_config"]["global_permissions"]
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("➕ Add Admin", callback_data="adm_add"),
+        types.InlineKeyboardButton("➖ Remove Admin", callback_data="adm_remove"),
+        types.InlineKeyboardButton(
+            f"🌐 All Admins Approve: {'✅ ON' if g.get('can_approve') else '❌ OFF'}",
+            callback_data="adm_toggle_global_can_approve"
+        ),
+        types.InlineKeyboardButton(
+            f"🌐 All Admins Reject: {'✅ ON' if g.get('can_reject') else '❌ OFF'}",
+            callback_data="adm_toggle_global_can_reject"
+        ),
+        types.InlineKeyboardButton(
+            f"🌐 All Admins Support Reply: {'✅ ON' if g.get('can_reply_support') else '❌ OFF'}",
+            callback_data="adm_toggle_global_can_reply_support"
+        ),
+        types.InlineKeyboardButton("👤 Individual Admin Perms", callback_data="adm_list_perms"),
+        types.InlineKeyboardButton("⬅️ Back to Owner Panel", callback_data="owner_back_main")
+    )
+    return markup
+
+def single_admin_perm_keyboard(admin_id_str: str):
+    adm = bot_data["admin_config"]["admins"].get(admin_id_str, {})
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton(
+            f"Approve: {'✅ Allowed' if adm.get('can_approve', True) else '❌ Denied'}",
+            callback_data=f"adm_setperm_{admin_id_str}_can_approve"
+        ),
+        types.InlineKeyboardButton(
+            f"Reject: {'✅ Allowed' if adm.get('can_reject', True) else '❌ Denied'}",
+            callback_data=f"adm_setperm_{admin_id_str}_can_reject"
+        ),
+        types.InlineKeyboardButton(
+            f"Support Reply: {'✅ Allowed' if adm.get('can_reply_support', True) else '❌ Denied'}",
+            callback_data=f"adm_setperm_{admin_id_str}_can_reply_support"
+        ),
+        types.InlineKeyboardButton("⬅️ Back to Admin Control", callback_data="adm_menu")
+    )
+    return markup
+
+def build_owner_panel_text():
+    st = bot_data["settings"]
+    known_count = len(bot_data.get("known_users", {}))
+    banned_count = len(bot_data.get("banned_users", []))
+    admin_count = len(bot_data.get("admin_config", {}).get("admins", {}))
+    return (
+        "⚙️ <b>Owner Control Panel</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        f"• KPay: <code>{st.get('kpay_phone')}</code> ({st.get('kpay_name')})\n"
+        f"• Wave: <code>{st.get('wave_phone')}</code> ({st.get('wave_name')})\n"
+        f"• Pay Note: {st.get('payment_note')}\n"
+        f"• Pro Price: {st.get('pro_price')}\n"
+        f"• VIP Price: {st.get('vip_price')}\n"
+        f"• Ref Rate: {st.get('ref_rate')}\n"
+        f"• Pro Ref Target: {st.get('pro_ref_target')} | VIP Ref Target: {st.get('vip_ref_target')}\n"
+        f"• Support: @{st.get('support_username')}\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        f"👥 Users: <b>{known_count}</b> | 🚫 Banned: <b>{banned_count}</b> | 🛡️ Admins: <b>{admin_count}</b>"
+    )
+
+def build_notification_summary():
+    nf = bot_data["notifications"]
+    st = bot_data["settings"]
+    return (
+        "🔔 <b>Notification Management</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        f"<b>1. Welcome Msg:</b>\n{nf.get('welcome_msg')}\n\n"
+        f"<b>2. Buy Plan Msg:</b>\n{nf.get('buy_plan_msg')}\n\n"
+        f"<b>3. KPay/Wave Note:</b>\n{st.get('payment_note')}\n\n"
+        f"<b>4. Support Prompt:</b>\n{nf.get('support_prompt')}\n\n"
+        f"<b>5. Plan Update Msg:</b>\n{nf.get('plan_update_msg')}\n\n"
+        f"<b>6. Policy Msg:</b>\n{nf.get('policy_msg')}\n\n"
+        "ပြင်ဆင်လိုသော မက်ဆေ့ခ်ျကို ရွေးချယ်ပါ-"
+    )
+
+def build_admin_control_text():
+    admins = bot_data["admin_config"].get("admins", {})
+    g = bot_data["admin_config"].get("global_permissions", {})
+    lines = [
+        "🛡️ <b>Admin Control Panel</b>",
+        "━━━━━━━━━━━━━━━━━━━",
+        "🌐 <b>Global Permissions:</b>",
+        f"• Approve: {'✅ ON' if g.get('can_approve') else '❌ OFF'}",
+        f"• Reject: {'✅ ON' if g.get('can_reject') else '❌ OFF'}",
+        f"• Support Reply: {'✅ ON' if g.get('can_reply_support') else '❌ OFF'}",
+        "",
+        f"👮 <b>Assigned Admins ({len(admins)}):</b>"
+    ]
+    if not admins:
+        lines.append("• Admin သီးသန့် ထည့်သွင်းထားခြင်း မရှိသေးပါ။")
+    else:
+        for aid, info in admins.items():
+            a_app = "✅" if info.get("can_approve", True) else "❌"
+            a_rej = "✅" if info.get("can_reject", True) else "❌"
+            a_rep = "✅" if info.get("can_reply_support", True) else "❌"
+            lines.append(
+                f"• <code>{aid}</code> ({info.get('name', 'Admin')})\n"
+                f"   └ App:{a_app} | Rej:{a_rej} | Reply:{a_rep}"
+            )
+    return "\n".join(lines) 
+# ==================== BOT HANDLERS ====================
+@bot.message_handler(commands=['cancel'])
+def handle_cancel(message):
+    user_states.pop(message.from_user.id, None)
+    bot.reply_to(
+        message,
+        "✅ လက်ရှိလုပ်ဆောင်ချက်ကို ပယ်ဖျက်လိုက်ပါပြီ။",
+        reply_markup=main_menu_keyboard(message.from_user.id)
+    )
+
+@bot.message_handler(commands=['start'])
+def handle_start(message):
+    user_id = message.from_user.id
+    if is_banned(user_id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+
+    track_user(message.from_user)
+
+    args = message.text.split()
+    if len(args) > 1 and args[1].startswith("ref_"):
+        referrer = args[1].replace("ref_", "")
+        if str(user_id) not in bot_data["referrals"] and referrer != str(user_id):
+            bot_data["referrals"][str(user_id)] = referrer
+            save_data(bot_data)
+
+    template = bot_data["notifications"].get("welcome_msg", DEFAULT_DATA["notifications"]["welcome_msg"])
+    try:
+        welcome_text = template.format(
+            first_name=message.from_user.first_name or "",
+            full_name=message.from_user.full_name or "",
+            username=message.from_user.username or "none",
+            user_id=user_id
+        )
+    except Exception:
+        welcome_text = template
+
+    bot.send_message(message.chat.id, welcome_text, reply_markup=main_menu_keyboard(user_id))
+
+@bot.message_handler(func=lambda msg: msg.chat.type == "private" and msg.text == "📜 Policy")
+def handle_policy(message):
+    if is_banned(message.from_user.id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+    track_user(message.from_user)
+    policy_txt = bot_data["notifications"].get("policy_msg", DEFAULT_DATA["notifications"]["policy_msg"])
+    bot.send_message(message.chat.id, policy_txt)
+
+@bot.message_handler(func=lambda msg: msg.chat.type == "private" and msg.text == "👤 Profile")
+def handle_profile(message):
+    if is_banned(message.from_user.id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+    track_user(message.from_user)
+    uid = message.from_user.id
+    ref_count = sum(1 for r in bot_data.get("referrals", {}).values() if str(r) == str(uid))
+    txt = (
+        f"👤 <b>သင့် Profile အချက်အလက်</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━\n"
+        f"• Telegram ID: <code>{uid}</code>\n"
+        f"• Name: {message.from_user.full_name}\n"
+        f"• Username: @{message.from_user.username or 'မရှိပါ'}\n"
+        f"• Referrals: <b>{ref_count}</b> ယောက်\n\n"
+        f"<i>မှတ်ချက် - Web App ပေါ်တွင် Plan အခြေအနေကို စစ်ဆေးနိုင်ပါသည်။</i>"
+    )
+    bot.send_message(message.chat.id, txt)
+
+@bot.message_handler(func=lambda msg: msg.chat.type == "private" and msg.text in ("💬 Chat with Admin", "💬 Support"))
+def handle_chat_with_admin(message):
+    user_id = message.from_user.id
+    if is_banned(user_id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+    track_user(message.from_user)
+    support_user = bot_data["settings"].get("support_username", "boostmmowner")
+    prompt = bot_data["notifications"].get("support_prompt", DEFAULT_DATA["notifications"]["support_prompt"])
+    user_states[user_id] = {"step": "WAITING_SUPPORT_MSG"}
+    bot.send_message(
+        message.chat.id,
+        f"💬 <b>Support & Admin Contact</b>\n\n{prompt}\n✉️ Contact: @{support_user}\n<i>(ပယ်ဖျက်ရန် /cancel)</i>"
+    )
+
+@bot.message_handler(func=lambda msg: msg.chat.type == "private" and msg.text == "👥 Referral")
+def handle_referral(message):
+    if is_banned(message.from_user.id):
+        bot.reply_to(message, "❌ You are banned from using this bot.")
+        return
+    track_user(message.from_user)
+    st = bot_data["settings"]
+    bot_info = bot.get_me()
+    ref_link = f"https://t.me/{bot_info.username}?start=ref_{message.from_user.id}"
+    ref_count = sum(1 for r in bot_data.get("referrals", {}).values() if str(r) == str(message.from_user.id))
+    txt = (
+        f"👥 <b>သင့် Referral အချက်အလက်</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━\n"
+        f"• ဖိတ်ခေါ်ပြီးသူ: <b>{ref_count}</b> ယောက်\n"
+        f"• Ref Rate: {st.get('ref_rate')}\n"
+        f"• Pro Target: {st.get('pro_ref_target')} | VIP Target: {st.get('vip_ref_target')}\n\n"
+        f"<b>Referral Link:</b>\n<code>{ref_link}</code>"
+    )
+    bot.send_message(message.chat.id, txt)
+
+# ==================== SUPPORT CHAT FORWARD & ADMIN REPLY ====================
+@bot.message_handler(
+    func=lambda msg: msg.chat.type == "private"
+    and user_states.get(msg.from_user.id, {}).get("step") == "WAITING_SUPPORT_MSG"
+)
+def handle_user_support_message(message):
+    user_id = message.from_user.id
+    if is_banned(user_id):
+        user_states.pop(user_id, None)
+        return
+
+    user_states.pop(user_id, None)
+    text_body = (message.text or "").strip()
+    uname = f"@{message.from_user.username}" if message.from_user.username else "none"
+    admin_msg_txt = (
+        "❓ <b>User မေးခွန်း / စကားပြောမှု</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        f"• Name: {message.from_user.full_name} ({uname})\n"
+        f"• UserID: <code>{user_id}</code>\n"
+        f"• Message: {text_body}"
+    )
+
+    if ADMIN_GROUP_ID != 0:
+        sent = bot.send_message(
+            ADMIN_GROUP_ID,
+            admin_msg_txt,
+            message_thread_id=SUPPORT_TOPIC_ID if SUPPORT_TOPIC_ID else None
+        )
+        support_threads[sent.message_id] = user_id
+        bot.reply_to(message, "✅ သင့်မက်ဆေ့ခ်ျကို Admin ထံ ပို့ပြီးပါပြီ။ ပြန်ကြားစာကို ဤနေရာမှ တစ်ဆင့် ရရှိပါမည်။")
+    else:
+        bot.reply_to(message, "⚠️ Admin Group ID မသတ်မှတ်ရသေးပါ။")
+
+@bot.message_handler(
+    func=lambda msg: msg.chat.id == ADMIN_GROUP_ID
+    and msg.reply_to_message is not None
+    and not (msg.text or "").startswith("/")
+)
+def handle_admin_group_reply(message):
+    if not has_admin_perm(message.from_user.id, "can_reply_support"):
+        bot.reply_to(message, "🚫 သင့်တွင် User Support စာများကို ပြန်ဖြေခွင့် မရှိပါ။")
+        return
+
+    replied_id = message.reply_to_message.message_id
+    target_uid = support_threads.get(replied_id)
+
+    if not target_uid and message.reply_to_message.text:
+        m = re.search(r"UserID:\s*(\d+)", message.reply_to_message.text)
+        if m:
+            target_uid = int(m.group(1))
+
+    if not target_uid:
+        return
+
+    reply_text = (message.text or "").strip()
+    if not reply_text:
+        return
+
+    try:
+        bot.send_message(
+            target_uid,
+            f"💬 <b>Admin ပြန်ကြားစာ</b>\n━━━━━━━━━━━━━━━━━━━\n{reply_text}"
+        )
+        bot.reply_to(message, "✅ User ထံ ပြန်ပို့ ပြီးပါပြီ။")
+    except Exception as e:
+        bot.reply_to(message, f"⚠️ User ထံ ပို့၍မရပါ: <code>{e}</code>")
+    
