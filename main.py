@@ -58,6 +58,7 @@ DEFAULT_DATA = {
         "global_permissions": {
             "can_approve": True,
             "can_reject": True,
+            "can_ban_spam": True,
             "can_reply_support": True
         },
         "admins": {}
@@ -73,12 +74,6 @@ def load_data():
             with open(DATA_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 admin_cfg = data.get("admin_config", {})
-                raw_admins = admin_cfg.get("admins", {})
-                cleaned_admins = {}
-                if isinstance(raw_admins, dict):
-                    for k, v in raw_admins.items():
-                        if isinstance(v, dict):
-                            cleaned_admins[str(k)] = v
                 return {
                     "settings": {**DEFAULT_DATA["settings"], **data.get("settings", {})},
                     "notifications": {**DEFAULT_DATA["notifications"], **data.get("notifications", {})},
@@ -87,10 +82,10 @@ def load_data():
                             **DEFAULT_DATA["admin_config"]["global_permissions"],
                             **admin_cfg.get("global_permissions", {})
                         },
-                        "admins": cleaned_admins
+                        "admins": admin_cfg.get("admins", {})
                     },
                     "known_users": data.get("known_users", {}),
-                    "banned_users": [int(x) for x in data.get("banned_users", []) if str(x).isdigit()],
+                    "banned_users": [int(x) for x in data.get("banned_users", [])],
                     "referrals": data.get("referrals", {})
                 }
         except Exception:
@@ -123,25 +118,17 @@ def track_user(user):
 def is_banned(user_id: int) -> bool:
     return int(user_id) in bot_data.get("banned_users", [])
 
-def is_assigned_admin(user_id: int) -> bool:
+def has_admin_perm(user_id: int, perm_key: str) -> bool:
     if int(user_id) == OWNER_ID:
         return True
+    uid_str = str(user_id)
     admins = bot_data.get("admin_config", {}).get("admins", {})
-    return str(user_id) in admins
-
-def has_admin_perm(user_id: int, perm_key: str) -> bool:
-    uid = int(user_id)
-    if uid == OWNER_ID:
-        return True
-    uid_str = str(uid)
-    admins = bot_data.get("admin_config", {}).get("admins", {})
-    # Admin စာရင်းထဲ မပါသူများကို လုံးဝ ခွင့်မပြုပါ
-    if uid_str not in admins:
-        return False
     global_perms = bot_data.get("admin_config", {}).get("global_permissions", {})
     if not global_perms.get(perm_key, True):
         return False
-    return bool(admins[uid_str].get(perm_key, True))
+    if uid_str in admins:
+        return bool(admins[uid_str].get(perm_key, True))
+    return bool(global_perms.get(perm_key, True))
 
 # ==================== WEBHOOK INTEGRATION ====================
 def call_subscription_webhook(email: str, plan: str, duration_days: int = 30):
