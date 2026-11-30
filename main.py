@@ -180,3 +180,149 @@ def save_data(data: dict, immediate_supabase: bool = True):
 
 bot_data = load_data()
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
+def call_subscription_webhook(email: str, plan: str, duration_days: int = 30) -> dict:
+    if not WEBHOOK_URL:
+        return {"success": False, "error": "WEBHOOK_URL not set"}
+    headers = {"Content-Type": "application/json"}
+    if WEBHOOK_SECRET:
+        headers["X-Webhook-Secret"] = WEBHOOK_SECRET
+    payload = {
+        "email": email.strip().lower(),
+        "plan": plan.strip().upper(),
+        "status": "ACTIVE",
+        "durationDays": duration_days,
+    }
+    try:
+        resp = requests.post(WEBHOOK_URL, headers=headers, json=payload, timeout=15)
+        if resp.status_code in (200, 201):
+            try:
+                return resp.json()
+            except Exception:
+                return {"success": True}
+        return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def check_admin_permission(user_id: int, perm_key: str) -> bool:
+    if user_id == OWNER_ID:
+        return True
+    uid_str = str(user_id)
+    adm_cfg = bot_data.get("admin_config", {})
+    admins = adm_cfg.get("admins", {})
+    if uid_str not in admins:
+        return False
+    adm = admins[uid_str]
+    if isinstance(adm, dict):
+        return bool(adm.get(perm_key, adm_cfg.get("global_permissions", {}).get(perm_key, False)))
+    return False
+
+def register_or_update_user(tg_user) -> dict:
+    uid = tg_user.id
+    uid_str = str(uid)
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    full_name = f"{tg_user.first_name or ''} {tg_user.last_name or ''}".strip() or "User"
+    username = tg_user.username or ""
+
+    known = bot_data.setdefault("known_users", {})
+    if uid_str not in known or not isinstance(known[uid_str], dict):
+        known[uid_str] = {
+            "id": uid,
+            "name": full_name,
+            "username": username,
+            "plan": "FREE",
+            "expires_at": "",
+            "email": "",
+            "last_seen": now_str,
+        }
+    else:
+        u = known[uid_str]
+        u["name"] = full_name
+        u["username"] = username
+        u["last_seen"] = now_str
+        u.setdefault("plan", "FREE")
+        u.setdefault("expires_at", "")
+        u.setdefault("email", "")
+
+    save_data(bot_data, immediate_supabase=True)
+    return known[uid_str]
+
+def main_menu_keyboard(user_id: int) -> types.ReplyKeyboardMarkup:
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    markup.add(
+        types.KeyboardButton("👤 Profile"),
+        types.KeyboardButton(f"{em('gem')} Buy Plan"),
+        types.KeyboardButton("🎁 Referral"),
+        types.KeyboardButton("💬 Chat with Admin"),
+        types.KeyboardButton("📩 Support"),
+        types.KeyboardButton("📜 Policy"),
+    )
+    if user_id == OWNER_ID:
+        markup.add(types.KeyboardButton("⚙️ Owner Menu"))
+    return markup
+
+def single_admin_perm_keyboard(aid_str: str, adm: dict) -> types.InlineKeyboardMarkup:
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    perms = [
+        ("can_approve", "Approve"),
+        ("can_reject", "Reject"),
+        ("can_ban_spam", "Spam/Ban"),
+        ("can_reply_support", "Support Reply"),
+    ]
+    for key, label in perms:
+        status = "✅ ON" if adm.get(key, False) else "❌ OFF"
+        markup.add(
+            types.InlineKeyboardButton(
+                f"{label}: {status}",
+                callback_data=f"adm_toggle_{key}_{aid_str}",
+            )
+        )
+    markup.add(types.InlineKeyboardButton("🔙 Back", callback_data="adm_menu"))
+    return markup
+
+def build_owner_panel_text() -> str:
+    st = bot_data.get("settings", {})
+    known_cnt = len(bot_data.get("known_users", {}))
+    banned_cnt = len(bot_data.get("banned_users", []))
+    admin_cnt = len(bot_data.get("admin_config", {}).get("admins", {}))
+    supa_status = "🟢 Connected" if supabase_enabled() else "🔴 Disconnected"
+    tid = st.get("support_topic_id", 0)
+    tid_text = str(tid) if tid else "Default"
+
+    return (
+        "⚙️ <b>Owner Control Panel</b>\n"
+        f"• Supabase Sync ({SUPABASE_TABLE}): <b>{supa_status}</b>\n"
+        f"• {em('kpay')} KPay: <code>{st.get('kpay_phone', '')}</code> ({st.get('kpay_name', '')})\n"
+        f"• {em('wave')} Wave: <code>{st.get('wave_phone', '')}</code> ({st.get('wave_name', '')})\n"
+        f"• Pay Note: {st.get('payment_note', '')}\n"
+        f"• {em('pro')} Pro Price: <b>{st.get('pro_price', '')}</b>\n"
+        f"• {em('vip')} VIP Price: <b>{st.get('vip_price', '')}</b>\n"
+        f"• Ref Rate: <b>{st.get('ref_rate', '')}</b>\n"
+        f"• Pro Ref Target: <b>{st.get('pro_ref_target', '12')}</b> ယောက် | VIP Ref Target: <b>{st.get('vip_ref_target', '20')}</b> ယောက်\n"
+        f"• Support: @{st.get('support_username', '')}\n"
+        f"• Support Topic ID: <code>{tid_text}</code>\n\n"
+        f"👥 Users: <b>{known_cnt}</b> | 🚫 Banned: <b>{banned_cnt}</b> | 👮 Admins: <b>{admin_cnt}</b>"
+    )
+
+def owner_panel_keyboard() -> types.InlineKeyboardMarkup:
+    st = bot_data.get("settings", {})
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton(f"{em('kpay')} Edit KPay", callback_data="edit_kpay"),
+        types.InlineKeyboardButton(f"{em('wave')} Edit Wave", callback_data="edit_wave"),
+        types.InlineKeyboardButton("📝 Edit Pay Note", callback_data="edit_pay_note"),
+        types.InlineKeyboardButton(f"{em('pro')} Edit Pro Price", callback_data="edit_pro_price"),
+        types.InlineKeyboardButton(f"{em('vip')} Edit VIP Price", callback_data="edit_vip_price"),
+        types.InlineKeyboardButton(f"🎯 Ref Rate ({st.get('ref_rate', '')})", callback_data="edit_ref_rate"),
+        types.InlineKeyboardButton(
+            f"🏆 Pro/VIP Ref ({st.get('pro_ref_target', '12')}/{st.get('vip_ref_target', '20')})",
+            callback_data="edit_ref_targets",
+        ),
+        types.InlineKeyboardButton("👥 User Control", callback_data="uc_menu"),
+        types.InlineKeyboardButton("🔔 Notification Mgmt", callback_data="notif_menu"),
+        types.InlineKeyboardButton("👮 Admin Control", callback_data="adm_menu"),
+        types.InlineKeyboardButton("📢 Send Broadcast", callback_data="broadcast_start"),
+        types.InlineKeyboardButton("🛠 Edit Support", callback_data="edit_support"),
+        types.InlineKeyboardButton("🔄 Sync Supabase", callback_data="sync_supa_now"),
+        types.InlineKeyboardButton("👁 View Settings", callback_data="view_settings"),
+    )
+    return markup
