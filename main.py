@@ -118,3 +118,92 @@ def save_data(data: dict) -> None:
 bot_data = load_data()
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 app = Flask(__name__)
+# =====================================================================
+# PART 2: HELPER FUNCTIONS & GRANULAR ADMIN PERMISSIONS
+# =====================================================================
+
+def ensure_user(user: types.User) -> dict:
+    uid = str(user.id)
+    now = int(time.time())
+    if uid not in bot_data["users"]:
+        bot_data["users"][uid] = {
+            "name": user.first_name or "User",
+            "username": user.username or "",
+            "plan": "free",
+            "expires_at": 0,
+            "banned": False,
+            "joined_at": now,
+        }
+        save_data(bot_data)
+    else:
+        u = bot_data["users"][uid]
+        u["name"] = user.first_name or u.get("name", "User")
+        u["username"] = user.username or u.get("username", "")
+        if u.get("plan") in ("pro", "vip") and u.get("expires_at", 0) > 0 and now > u["expires_at"]:
+            u["plan"] = "free"
+            u["expires_at"] = 0
+            save_data(bot_data)
+    return bot_data["users"][uid]
+
+
+def is_super_admin(user_id: int) -> bool:
+    return user_id in SUPER_ADMIN_IDS
+
+
+def get_admin_perms(user_id: int) -> dict:
+    if is_super_admin(user_id):
+        return {
+            "can_approve": True,
+            "can_reject": True,
+            "can_reply_support": True,
+            "can_ban_spam": True,
+        }
+    return bot_data["admins"].get(str(user_id), {
+        "can_approve": False,
+        "can_reject": False,
+        "can_reply_support": False,
+        "can_ban_spam": False,
+    })
+
+
+def has_perm(user_id: int, perm_name: str) -> bool:
+    return bool(get_admin_perms(user_id).get(perm_name, False))
+
+
+def format_expiry(ts: int) -> str:
+    if not ts:
+        return "—"
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def build_plans_text(highlight_plan: str = "") -> str:
+    st = bot_data["settings"]
+    pro_tag = " <b>[ရွေးချယ်ထားသည်]</b>" if highlight_plan == "pro" else ""
+    vip_tag = " <b>[ရွေးချယ်ထားသည်]</b>" if highlight_plan == "vip" else ""
+    return (
+        f"{em('gem')} <b>Plan များ ဝယ်ယူရန် ငွေလွှဲအကောင့်များ</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"{em('pro')} <b>Pro Plan:</b> {st['pro_price']}{pro_tag}\n"
+        f"{em('vip')} <b>VIP Plan:</b> {st['vip_price']}{vip_tag}\n\n"
+        f"{em('kpay')} <b>KPay:</b>\n"
+        f"• နံပါတ်: <code>{st['kpay_phone']}</code>\n"
+        f"• အမည်: {st['kpay_name']}\n\n"
+        f"{em('wave')} <b>WavePay:</b>\n"
+        f"• နံပါတ်: <code>{st['wave_phone']}</code>\n"
+        f"• အမည်: {st['wave_name']}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"ℹ️ {st['payment_note']}"
+    )
+
+
+def main_menu_keyboard() -> types.InlineKeyboardMarkup:
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton(f"{NORMAL_EMOJIS['pro']} ဝယ်ယူမည် - Pro", callback_data="buy_pro"),
+        types.InlineKeyboardButton(f"{NORMAL_EMOJIS['vip']} ဝယ်ယူမည် - VIP", callback_data="buy_vip"),
+    )
+    kb.add(
+        types.InlineKeyboardButton("👤 ကျွန်ုပ်၏ Plan", callback_data="my_plan"),
+        types.InlineKeyboardButton("💬 Support / မေးရန်", callback_data="ask_support"),
+    )
+    return kb
