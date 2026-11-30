@@ -62,19 +62,19 @@ DEFAULT_DATA = {
         "wave_phone": "09xxxxxxxxx",
         "wave_name": "Owner Name",
         "payment_note": "ငွေလွှဲပြီးပါက App ထဲတွင် ဖွင့်ထားသော Email နှင့် Screenshot ပို့ရန် လိုအပ်ပါသည်။",
-        "pro_price": "10,000 Ks / 1 Month",
-        "vip_price": "25,000 Ks / 1 Month",
+        "pro_price": "3000 Ks / 1 Month",
+        "vip_price": "5000 Ks / 1 Month",
         "ref_rate": "250 Ks / ယောက်",
         "pro_ref_target": "12",
         "vip_ref_target": "20",
-        "support_username": "mikef07",
+        "support_username": "boostmmowner",
         "support_topic_id": SUPPORT_TOPIC_ID,
     },
     "notifications": {
         "welcome_msg": "🎉 မင်္ဂလာပါ {full_name}!\nAYK Recap Bot မှ ကြိုဆိုပါသည်။",
         "buy_plan_msg": "🛒 ဝယ်ယူလိုသော Plan ကို ရွေးချယ်ပါ။",
         "support_prompt": "📩 မေးလိုသည်များ သို့မဟုတ် အကူအညီ လိုအပ်ပါက ဤ Chat ထဲတွင် စာရိုက်ပို့ပါ။",
-        "plan_update_msg": "🚀 Plan နှင့် ဆက်တင်များ အပ်ဒိတ်လုပ်ထားပါသည်။",
+        "plan_update_msg": "🚀 ဂုဏ်ယူပါတယ် သင့် Plan Update ဖြစ်သွားပါပြီ App သင့်",
         "policy_msg": "📜 ဝန်ဆောင်မှု စည်းမျဉ်းစည်းကမ်းများကို လိုက်နာပါ။",
     },
     "known_users": {},
@@ -677,17 +677,27 @@ def handle_direct_dm_by_id(message):
             message,
             f"❌ User <code>{target_uid}</code> ဆီ ပို့မရပါ။ (User က Bot ကို <code>/start</code> မလုပ်ထားသေးခြင်း သို့မဟုတ် Bot ကို Block ထားခြင်း ဖြစ်နိုင်ပါသည်)\n<code>{e}</code>",
                         )
-
-@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in ("💬 Chat with Admin", "📩 Support"))
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "📩 Support")
 def handle_support_prompt(message):
     uid = message.from_user.id
     if uid in bot_data.get("banned_users", []):
         return
     register_or_update_user(message.from_user)
-    _user_states[uid] = {"step": "WAITING_SUPPORT"}
-    prompt = bot_data.get("notifications", {}).get("support_prompt", DEFAULT_DATA["notifications"]["support_prompt"])
-    bot.send_message(message.chat.id, prompt)
+    _user_states[uid] = {"step": "WAITING_SUPPORT", "target_channel": "owner"}
 
+    sup_user = (bot_data.get("settings", {}).get("support_username") or "boostmmowner").lstrip("@")
+    prompt = bot_data.get("notifications", {}).get("support_prompt", DEFAULT_DATA["notifications"]["support_prompt"])
+
+    text = (
+        f"📩 <b>Support & Owner Contact</b>\n"
+        f"• Support Username: <b>@{sup_user}</b>\n\n"
+        f"သင့်မေးခွန်း သို့မဟုတ် အကူအညီလိုအပ်ချက်များကို ဤ Chat ထဲတွင် စာရိုက်ပို့ပါ။ "
+        f"ပို့လိုက်သော မက်ဆေ့ချ်များသည် Group ရှိ <b>Owner Chat</b> ထဲသို့ တိုက်ရိုက်ရောက်ရှိသွားမည်ဖြစ်ပြီး "
+        f"Owner မှ ဤ Chat ထဲမှတစ်ဆင့် တိုက်ရိုက်ပြန်လည်ဖြေကြားပေးပါမည်။\n\n"
+        f"{prompt}"
+    )
+    bot.send_message(message.chat.id, text)
+    
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "📜 Policy")
 def handle_policy(message):
     if message.from_user.id in bot_data.get("banned_users", []):
