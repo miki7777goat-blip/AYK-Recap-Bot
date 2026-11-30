@@ -207,3 +207,135 @@ def main_menu_keyboard() -> types.InlineKeyboardMarkup:
         types.InlineKeyboardButton("💬 Support / မေးရန်", callback_data="ask_support"),
     )
     return kb
+# =====================================================================
+# PART 3: USER COMMANDS, PLANS & PAYMENT PROOF FLOW
+# =====================================================================
+
+@bot.message_handler(commands=["start", "menu"])
+def cmd_start(message: types.Message):
+    if message.chat.type != "private":
+        return
+    u = ensure_user(message.from_user)
+    if u.get("banned"):
+        bot.send_message(message.chat.id, "🚫 သင့်အကောင့်ကို ပိတ်ပင်ထားပါသည်။")
+        return
+    if bot_data["settings"].get("maintenance") and not is_super_admin(message.from_user.id):
+        bot.send_message(message.chat.id, "🛠️ စနစ်ကို ခေတ္တပြုပြင်နေပါသည်။ ခဏကြာမှ ပြန်ကြိုးစားပါ။")
+        return
+
+    text = (
+        f"{em('app_icon')} <b>မင်္ဂလာပါ {message.from_user.first_name}</b> {em('gem')}\n\n"
+        f"{build_plans_text()}\n\n"
+        "ဝယ်ယူလိုသော Plan ကို နှိပ်ပြီး ငွေလွှဲပြေစာ (Photo) ပို့ပေးပါ။"
+    )
+    bot.send_message(message.chat.id, text, reply_markup=main_menu_keyboard())
+
+
+@bot.message_handler(commands=["myplan"])
+def cmd_myplan(message: types.Message):
+    if message.chat.type != "private":
+        return
+    u = ensure_user(message.from_user)
+    if u.get("banned"):
+        return
+    plan_label = u.get("plan", "free").upper()
+    exp_str = format_expiry(u.get("expires_at", 0))
+    bot.send_message(
+        message.chat.id,
+        f"👤 <b>အကောင့်အချက်အလက်</b>\n"
+        f"• ID: <code>{message.from_user.id}</code>\n"
+        f"• လက်ရှိ Plan: <b>{plan_label}</b>\n"
+        f"• သက်တမ်းကုန်ဆုံးချိန်: <code>{exp_str}</code>"
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data in ("buy_pro", "buy_vip", "my_plan", "ask_support"))
+def handle_user_callbacks(call: types.CallbackQuery):
+    u = ensure_user(call.from_user)
+    if u.get("banned"):
+        bot.answer_callback_query(call.id, "Banned.", show_alert=True)
+        return
+
+    if call.data == "my_plan":
+        plan_label = u.get("plan", "free").upper()
+        exp_str = format_expiry(u.get("expires_at", 0))
+        bot.answer_callback_query(call.id)
+        bot.send_message(
+            call.message.chat.id,
+            f"👤 <b>လက်ရှိ Plan:</b> <b>{plan_label}</b>\n"
+            f"⏳ <b>သက်တမ်းကုန်ဆုံးချိန်:</b> <code>{exp_str}</code>"
+        )
+        return
+
+    if call.data == "ask_support":
+        bot.answer_callback_query(call.id)
+        bot.send_message(
+            call.message.chat.id,
+            "💬 သိလိုသည်များ သို့မဟုတ် အခက်အခဲရှိပါက ဤ Chat ထဲတွင် စာရိုက်ပြီး တိုက်ရိုက်ပို့ပေးပါ။"
+        )
+        return
+
+    selected_plan = "pro" if call.data == "buy_pro" else "vip"
+    u["pending_plan"] = selected_plan
+    save_data(bot_data)
+
+    bot.answer_callback_query(call.id, f"{selected_plan.upper()} Plan ရွေးချယ်ပြီးပါပြီ")
+    bot.send_message(
+        call.message.chat.id,
+        f"{build_plans_text(highlight_plan=selected_plan)}\n\n"
+        f"✅ <b>{selected_plan.upper()} Plan</b> အတွက် ငွေလွှဲပြီးပါက <b>Screenshot ပုံ</b> ကို ယခုပို့ပေးပါ။"
+    )
+
+
+@bot.message_handler(content_types=["photo"], func=lambda m: m.chat.type == "private")
+def handle_payment_photo(message: types.Message):
+    u = ensure_user(message.from_user)
+    if u.get("banned"):
+        return
+
+    plan = u.get("pending_plan", "pro")
+    order_id = f"ORD{int(time.time())}{message.from_user.id % 1000}"
+    photo_file_id = message.photo[-1].file_id
+
+    admin_kb = types.InlineKeyboardMarkup(row_width=2)
+    admin_kb.add(
+        types.InlineKeyboardButton("✅ Approve (30d)", callback_data=f"ord_app_{order_id}"),
+        types.InlineKeyboardButton("❌ Reject", callback_data=f"ord_rej_{order_id}"),
+    )
+    admin_kb.add(
+        types.InlineKeyboardButton("🚫 Ban Spam User", callback_data=f"ord_ban_{order_id}")
+    )
+
+    caption = (
+        f"🧾 <b>ငွေလွှဲပြေစာ အသစ်ရောက်ရှိသည်</b>\n"
+        f"• Order ID: <code>{order_id}</code>\n"
+        f"• User: {message.from_user.first_name} (<code>{message.from_user.id}</code>)\n"
+        f"• Username: @{message.from_user.username or 'none'}\n"
+        f"• Plan: <b>{plan.upper()}</b>\n"
+        f"• Status: <b>PENDING</b>\n\n"
+        "ℹ️ User ကို စာပြန်လိုလျှင် ဤ Message ကို <b>Reply</b> ၍ စာရေးပို့ပါ။"
+    )
+
+    sent_msg = bot.send_photo(
+        ADMIN_GROUP_ID,
+        photo_file_id,
+        caption=caption,
+        reply_markup=admin_kb
+    )
+
+    bot_data["orders"][order_id] = {
+        "user_id": message.from_user.id,
+        "plan": plan,
+        "status": "pending",
+        "group_msg_id": sent_msg.message_id,
+        "created_at": int(time.time()),
+    }
+    bot_data["support_map"][str(sent_msg.message_id)] = message.from_user.id
+    save_data(bot_data)
+
+    bot.send_message(
+        message.chat.id,
+        f"📩 သင့်ပြေစာကို လက်ခံရရှိပါပြီ (<code>{order_id}</code>)။\n"
+        "Admin များမှ စစ်ဆေးပြီး Plan ဖွင့်ပေးပါလိမ့်မယ်။"
+    )
+
