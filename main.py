@@ -326,3 +326,149 @@ def owner_panel_keyboard() -> types.InlineKeyboardMarkup:
         types.InlineKeyboardButton("👁 View Settings", callback_data="view_settings"),
     )
     return markup
+@bot.message_handler(commands=["start"])
+def handle_start(message):
+    if message.chat.type != "private":
+        return
+    uid = message.from_user.id
+    if uid in bot_data.get("banned_users", []):
+        bot.reply_to(message, "🚫 သင့်အကောင့်ကို ပိတ်ပင်ထားပါသည်။")
+        return
+
+    u = register_or_update_user(message.from_user)
+    args = message.text.split()
+    if len(args) > 1 and args[1].startswith("ref_"):
+        ref_id_str = args[1].replace("ref_", "", 1).strip()
+        if ref_id_str.isdigit() and int(ref_id_str) != uid:
+            refs = bot_data.setdefault("referrals", {})
+            ref_list = refs.setdefault(ref_id_str, [])
+            if uid not in ref_list:
+                ref_list.append(uid)
+                save_data(bot_data, immediate_supabase=True)
+
+    tpl = bot_data.get("notifications", {}).get("welcome_msg", DEFAULT_DATA["notifications"]["welcome_msg"])
+    text = tpl.replace("{full_name}", u.get("name", "User")).replace("{user_id}", str(uid))
+    bot.send_message(message.chat.id, text, reply_markup=main_menu_keyboard(uid))
+
+@bot.message_handler(commands=["cancel"])
+def handle_cancel(message):
+    _user_states.pop(message.from_user.id, None)
+    bot.reply_to(message, "✅ လက်ရှိလုပ်ဆောင်ချက်ကို ပယ်ဖျက်လိုက်ပါပြီ။", reply_markup=main_menu_keyboard(message.from_user.id))
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "👤 Profile")
+def handle_profile(message):
+    uid = message.from_user.id
+    if uid in bot_data.get("banned_users", []):
+        return
+    u = register_or_update_user(message.from_user)
+    exp = u.get("expires_at") or "—"
+    email = u.get("email") or "—"
+    bot.send_message(
+        message.chat.id,
+        f"{em('gem')} <b>Profile Info</b>\n"
+        f"• Name: {u.get('name', '')}\n"
+        f"• Telegram ID: <code>{uid}</code>\n"
+        f"• Plan: <b>{u.get('plan', 'FREE')}</b>\n"
+        f"• Expires: <code>{exp}</code>\n"
+        f"• App Email: <code>{email}</code>",
+    )
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "🎁 Referral")
+def handle_referral(message):
+    uid = message.from_user.id
+    if uid in bot_data.get("banned_users", []):
+        return
+    register_or_update_user(message.from_user)
+    st = bot_data.get("settings", {})
+    ref_count = len(bot_data.get("referrals", {}).get(str(uid), []))
+    bot_info = bot.get_me()
+    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
+    bot.send_message(
+        message.chat.id,
+        f"🎁 <b>သင့် Referral Link</b>\n"
+        f"• Invited Count: <b>{ref_count}</b> ယောက်\n"
+        f"• Referral Rate: <b>{st.get('ref_rate', '250 Ks / ယောက်')}</b>\n"
+        f"• Pro Target: <b>{st.get('pro_ref_target', '12')}</b> ယောက် | VIP Target: <b>{st.get('vip_ref_target', '20')}</b> ယောက်\n"
+        f"• Link: <code>{ref_link}</code>",
+    )
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == f"{em('gem')} Buy Plan")
+def handle_buy_plan(message):
+    uid = message.from_user.id
+    if uid in bot_data.get("banned_users", []):
+        return
+    register_or_update_user(message.from_user)
+    st = bot_data.get("settings", {})
+    msg_text = bot_data.get("notifications", {}).get("buy_plan_msg", DEFAULT_DATA["notifications"]["buy_plan_msg"])
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton(f"{em('pro')} Pro Plan — {st.get('pro_price', '')}", callback_data="choose_plan_PRO"),
+        types.InlineKeyboardButton(f"{em('vip')} VIP Plan — {st.get('vip_price', '')}", callback_data="choose_plan_VIP"),
+    )
+    bot.send_message(message.chat.id, msg_text, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("choose_plan_"))
+def handle_choose_plan(call):
+    uid = call.from_user.id
+    plan = call.data.replace("choose_plan_", "", 1)
+    st = bot_data.get("settings", {})
+    _user_states[uid] = {"step": "WAITING_EMAIL", "plan": plan}
+    bot.answer_callback_query(call.id)
+    bot.send_message(
+        call.message.chat.id,
+        f"✅ Selected Plan: <b>{plan}</b>\n"
+        f"• {em('kpay')} KPay: <code>{st.get('kpay_phone', '')}</code> ({st.get('kpay_name', '')})\n"
+        f"• {em('wave')} Wave: <code>{st.get('wave_phone', '')}</code> ({st.get('wave_name', '')})\n"
+        f"• Note: {st.get('payment_note', '')}\n\n"
+        f"ကျေးဇူးပြု၍ App တွင် အသုံးပြုထားသော <b>Email</b> ကို ရိုက်ပို့ပါ။",
+    )
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and _user_states.get(m.from_user.id, {}).get("step") == "WAITING_EMAIL",
+    content_types=["text"],
+)
+def handle_user_email(message):
+    uid = message.from_user.id
+    email = (message.text or "").strip().lower()
+    if "@" not in email or "." not in email:
+        bot.reply_to(message, "❌ မှန်ကန်သော Email လိပ်စာ ရိုက်ထည့်ပါ။")
+        return
+    prev = _user_states.get(uid, {})
+    _user_states[uid] = {
+        "step": "WAITING_SLIP",
+        "plan": prev.get("plan", "PRO"),
+        "email": email,
+    }
+    bot.send_message(message.chat.id, f"✅ Email: <code>{email}</code>\nယခု ငွေလွှဲ <b>Screenshot ဓာတ်ပုံ</b> ပို့ပေးပါ။")
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and _user_states.get(m.from_user.id, {}).get("step") == "WAITING_SLIP",
+    content_types=["photo"],
+)
+def handle_user_slip(message):
+    uid = message.from_user.id
+    state = _user_states.pop(uid, {})
+    plan = state.get("plan", "PRO")
+    email = state.get("email", "")
+    photo_id = message.photo[-1].file_id
+    u = register_or_update_user(message.from_user)
+
+    caption = (
+        f"🧾 <b>New Payment Slip</b>\n"
+        f"• User: {u.get('name')} (@{u.get('username')})\n"
+        f"• User ID: <code>{uid}</code>\n"
+        f"• Plan: <b>{plan}</b>\n"
+        f"• Email: <code>{email}</code>"
+    )
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("✅ Approve", callback_data=f"slip_app_{uid}_{plan}"),
+        types.InlineKeyboardButton("❌ Reject", callback_data=f"slip_rej_{uid}_{plan}"),
+    )
+    if ADMIN_GROUP_ID:
+        kwargs = {"caption": caption, "reply_markup": markup}
+        if SUPPORT_TOPIC_ID:
+            kwargs["message_thread_id"] = SUPPORT_TOPIC_ID
+        bot.send_photo(ADMIN_GROUP_ID, photo_id, **kwargs)
+    bot.reply_to(message, "✅ ငွေလွှဲ Screenshot ကို Admin ထံ ပို့ပြီးပါပြီ။ အတည်ပြုချက်ကို စောင့်ဆိုင်းပေးပါ။")
+    
