@@ -11,12 +11,13 @@ from telebot import types
 # ================= ENVIRONMENT VARIABLES =================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
-ADMIN_GROUP_ID = int(os.getenv("ADMIN_GROUP_ID", "0"))
+ADMIN_GROUP_ID = int(os.getenv("ADMIN_GROUP_ID", "-1004448651266"))
 SUPPORT_TOPIC_ID = int(os.getenv("SUPPORT_TOPIC_ID", "148"))
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "99"))                              
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
 PORT = int(os.getenv("PORT", "10000"))
+OWNER_ESCALATION_CHAT_ID = -1004448651266
 
 # ================= SUPABASE CONFIG =================
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
