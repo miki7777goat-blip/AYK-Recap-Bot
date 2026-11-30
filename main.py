@@ -471,4 +471,146 @@ def handle_user_slip(message):
             kwargs["message_thread_id"] = SUPPORT_TOPIC_ID
         bot.send_photo(ADMIN_GROUP_ID, photo_id, **kwargs)
     bot.reply_to(message, "✅ ငွေလွှဲ Screenshot ကို Admin ထံ ပို့ပြီးပါပြီ။ အတည်ပြုချက်ကို စောင့်ဆိုင်းပေးပါ။")
-    
+@bot.callback_query_handler(func=lambda call: call.data.startswith("slip_app_") or call.data.startswith("slip_rej_"))
+def handle_slip_decision(call):
+    uid_actor = call.from_user.id
+    parts = call.data.split("_")
+    action = parts[1]
+    target_uid = int(parts[2])
+    plan = parts[3] if len(parts) > 3 else "PRO"
+
+    perm_needed = "can_approve" if action == "app" else "can_reject"
+    if not check_admin_permission(uid_actor, perm_needed):
+        bot.answer_callback_query(call.id, "❌ ခွင့်ပြုချက် မရှိပါ။", show_alert=True)
+        return
+
+    target_str = str(target_uid)
+    user_info = bot_data.setdefault("known_users", {}).setdefault(
+        target_str,
+        {"id": target_uid, "name": "User", "username": "", "plan": "FREE", "expires_at": "", "email": ""},
+    )
+
+    if action == "app":
+        user_info["plan"] = plan
+        user_info["expires_at"] = "30 Days Active"
+        save_data(bot_data, immediate_supabase=True)
+
+        wh_res = {"success": True}
+        if user_info.get("email"):
+            wh_res = call_subscription_webhook(user_info["email"], plan, 30)
+
+        wh_note = "" if wh_res.get("success") else f"\n⚠️ Webhook note: {wh_res.get('error', '')}"
+        bot.edit_message_caption(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            caption=(call.message.caption or "") + f"\n\n✅ <b>APPROVED</b> by <code>{uid_actor}</code>{wh_note}",
+        )
+        try:
+            bot.send_message(target_uid, f"🎉 သင့် <b>{plan}</b> Plan ကို Admin မှ အတည်ပြုပေးလိုက်ပါပြီ။")
+        except Exception:
+            pass
+    else:
+        save_data(bot_data, immediate_supabase=True)
+        bot.edit_message_caption(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            caption=(call.message.caption or "") + f"\n\n❌ <b>REJECTED</b> by <code>{uid_actor}</code>",
+        )
+        try:
+            bot.send_message(target_uid, "❌ သင့် ငွေလွှဲ Slip ကို Admin မှ ပယ်ချလိုက်ပါသည်။ ပြန်လည်စစ်ဆေးပြီး ထပ်ပို့ပေးပါ။")
+        except Exception:
+            pass
+    bot.answer_callback_query(call.id, "Done")
+
+@bot.message_handler(commands=["ban"])
+def handle_ban_cmd(message):
+    if not check_admin_permission(message.from_user.id, "can_ban_spam"):
+        bot.reply_to(message, "❌ ခွင့်ပြုချက် မရှိပါ။")
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        bot.reply_to(message, "အသုံးပြုပုံ: <code>/ban user_id</code>")
+        return
+    target_id = int(parts[1])
+    if target_id == OWNER_ID:
+        bot.reply_to(message, "⚠️ Owner ကို Ban လို့မရပါ။")
+        return
+    banned = bot_data.setdefault("banned_users", [])
+    if target_id not in banned:
+        banned.append(target_id)
+        save_data(bot_data, immediate_supabase=True)
+    bot.reply_to(message, f"🚫 User <code>{target_id}</code> ကို Ban လိုက်ပါပြီ။")
+
+@bot.message_handler(commands=["unban"])
+def handle_unban_cmd(message):
+    if not check_admin_permission(message.from_user.id, "can_ban_spam"):
+        bot.reply_to(message, "❌ ခွင့်ပြုချက် မရှိပါ။")
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        bot.reply_to(message, "အသုံးပြုပုံ: <code>/unban user_id</code>")
+        return
+    target_id = int(parts[1])
+    banned = bot_data.setdefault("banned_users", [])
+    if target_id in banned:
+        banned.remove(target_id)
+        save_data(bot_data, immediate_supabase=True)
+    bot.reply_to(message, f"✅ User <code>{target_id}</code> ကို Unban လိုက်ပါပြီ။")
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in ("💬 Chat with Admin", "📩 Support"))
+def handle_support_prompt(message):
+    uid = message.from_user.id
+    if uid in bot_data.get("banned_users", []):
+        return
+    register_or_update_user(message.from_user)
+    _user_states[uid] = {"step": "WAITING_SUPPORT"}
+    prompt = bot_data.get("notifications", {}).get("support_prompt", DEFAULT_DATA["notifications"]["support_prompt"])
+    bot.send_message(message.chat.id, prompt)
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "📜 Policy")
+def handle_policy(message):
+    if message.from_user.id in bot_data.get("banned_users", []):
+        return
+    policy_text = bot_data.get("notifications", {}).get("policy_msg", DEFAULT_DATA["notifications"]["policy_msg"])
+    bot.send_message(message.chat.id, policy_text)
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and _user_states.get(m.from_user.id, {}).get("step") == "WAITING_SUPPORT",
+    content_types=["text"],
+)
+def handle_user_support_message(message):
+    uid = message.from_user.id
+    _user_states.pop(uid, None)
+    u = register_or_update_user(message.from_user)
+    fwd = (
+        f"📩 <b>Support Message</b>\n"
+        f"• Name: {u.get('name')} (@{u.get('username')})\n"
+        f"• User ID: <code>{uid}</code>\n"
+        f"• Message: {message.text}"
+    )
+    if ADMIN_GROUP_ID:
+        kwargs = {}
+        if SUPPORT_TOPIC_ID:
+            kwargs["message_thread_id"] = SUPPORT_TOPIC_ID
+        sent = bot.send_message(ADMIN_GROUP_ID, fwd, **kwargs)
+        bot_data.setdefault("support_map", {})[str(sent.message_id)] = uid
+        save_data(bot_data, immediate_supabase=True)
+    bot.reply_to(message, "✅ သင့်မက်ဆေ့ချ်ကို Admin ထံ ပို့ပြီးပါပြီ။")
+
+@bot.message_handler(
+    func=lambda m: m.chat.id == ADMIN_GROUP_ID and m.reply_to_message is not None,
+    content_types=["text"],
+)
+def handle_admin_reply_support(message):
+    if not check_admin_permission(message.from_user.id, "can_reply_support"):
+        return
+    replied_id = str(message.reply_to_message.message_id)
+    target_uid = bot_data.get("support_map", {}).get(replied_id)
+    if not target_uid:
+        return
+    try:
+        bot.send_message(target_uid, f"💬 <b>Admin Reply:</b>\n{message.text}")
+        bot.reply_to(message, "✅ User ထံ ပြန်ပို့ပြီးပါပြီ။")
+    except Exception as e:
+        bot.reply_to(message, f"❌ ပို့မရပါ: {e}")
+            
