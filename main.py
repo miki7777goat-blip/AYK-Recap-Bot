@@ -1338,4 +1338,29 @@ def handle_owner_input(message):
             else:
                 bot.reply_to(message, "⚠️ ထို ID သည် Admin စာရင်းထဲတွင် မရှိပါ။", reply_markup=admin_control_keyboard())
             return
-    
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"AYK Bot is alive!")
+
+
+def run_health_server():
+    server = HTTPServer(("0.0.0.0", PORT), HealthCheckHandler)
+    print(f"Health server started on port {PORT}")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    print("Starting Render Health Server...")
+    threading.Thread(target=run_health_server, daemon=True).start()
+
+    if supabase_enabled():
+        print(f"Supabase sync enabled ({SUPABASE_TABLE}:{SUPABASE_ROW_ID})")
+    else:
+        print("Supabase env vars not set; using local JSON persistence.")
+
+    print("Starting Telegram Bot Polling...")
+    bot.infinity_polling(skip_pending=True)
+
