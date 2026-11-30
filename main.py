@@ -568,4 +568,39 @@ def handle_user_support_text(message: types.Message):
     bot_data["support_map"][str(fwd.message_id)] = message.from_user.id
     save_data(bot_data)
     bot.send_message(message.chat.id, "✅ သင့်စာကို Support အဖွဲ့ထံ ပို့ပေးပြီးပါပြီ။")
+# =====================================================================
+# PART 5: FLASK WEBHOOK SERVER & ENTRYPOINT
+# =====================================================================
 
+@app.route("/", methods=["GET"])
+def index():
+    return "Bot Webhook Server is running.", 200
+
+
+@app.route("/webhook", methods=["POST"])
+def telegram_webhook():
+    if request.headers.get("content-type") == "application/json":
+        json_string = request.get_data().decode("utf-8")
+        update = telebot.types.Update.de_json(json_string)
+        bot.process_new_updates([update])
+        return "", 200
+    return "Invalid content type", 403
+
+
+def setup_webhook_and_run():
+    if WEBHOOK_URL:
+        try:
+            bot.remove_webhook()
+            time.sleep(0.5)
+            bot.set_webhook(url=WEBHOOK_URL)
+            logger.info(f"Webhook set to: {WEBHOOK_URL}")
+        except Exception as e:
+            logger.error(f"Webhook setup error: {e}")
+    else:
+        logger.warning("WEBHOOK_URL not set; Flask server starting without setting remote webhook.")
+
+    app.run(host="0.0.0.0", port=PORT)
+
+
+if __name__ == "__main__":
+    setup_webhook_and_run()
