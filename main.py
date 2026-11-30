@@ -12,7 +12,7 @@ from telebot import types
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 ADMIN_GROUP_ID = int(os.getenv("ADMIN_GROUP_ID", "0"))
-SUPPORT_TOPIC_ID = int(os.getenv("SUPPORT_TOPIC_ID", "0"))
+SUPPORT_TOPIC_ID = int(os.getenv("SUPPORT_TOPIC_ID", "99"))
 
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
@@ -556,37 +556,13 @@ def handle_unban_cmd(message):
         banned.remove(target_id)
         save_data(bot_data, immediate_supabase=True)
     bot.reply_to(message, f"✅ User <code>{target_id}</code> ကို Unban လိုက်ပါပြီ။")
-OWNER_ESCALATION_CHAT_ID = int(os.getenv("OWNER_ESCALATION_CHAT_ID", "-1004448651266"))
-OWNER_ESCALATION_TOPIC_ID = int(os.getenv("OWNER_ESCALATION_TOPIC_ID", "148"))
-
-
-def _send_media_or_text_to_user(target_uid: int, message, caption_override: str | None = None):
-    ctype = message.content_type
-    if ctype == "photo":
-        pid = message.photo[-1].file_id
-        cap = caption_override if caption_override is not None else (message.caption or None)
-        bot.send_photo(target_uid, pid, caption=cap)
-        return "ပုံ"
-    if ctype == "video":
-        vid = message.video.file_id
-        cap = caption_override if caption_override is not None else (message.caption or None)
-        bot.send_video(target_uid, vid, caption=cap)
-        return "ဗီဒီယို"
-    if ctype == "document":
-        did = message.document.file_id
-        cap = caption_override if caption_override is not None else (message.caption or None)
-        bot.send_document(target_uid, did, caption=cap)
-        return "ဖိုင်"
-    txt = caption_override if caption_override is not None else (message.text or "")
-    bot.send_message(target_uid, f"💬 <b>Owner Reply:</b>\n{txt}")
-    return "စာ"
-
-
-def _forward_case_to_owner_topic(target_uid: int, actor_id: int, note_text: str = ""):
+def _forward_case_to_owner_topic(target_uid: int, actor_id: int, note_text: str = "", user_msg_text: str = ""):
     u = bot_data.get("known_users", {}).get(str(target_uid), {})
     u_name = u.get("name", "User")
     u_user = f"@{u['username']}" if u.get("username") else "—"
     u_plan = u.get("plan", "FREE")
+
+    user_msg_block = f"\n• <b>User Message:</b>\n<blockquote>{user_msg_text}</blockquote>" if user_msg_text else ""
     note_line = f"\n• Admin Note: {note_text}" if note_text else ""
 
     text = (
@@ -594,7 +570,7 @@ def _forward_case_to_owner_topic(target_uid: int, actor_id: int, note_text: str 
         f"• User: {u_name} ({u_user})\n"
         f"• User ID: <code>{target_uid}</code>\n"
         f"• Plan: <b>{u_plan}</b>\n"
-        f"• Escalated by: <code>{actor_id}</code>{note_line}\n\n"
+        f"• Escalated by: <code>{actor_id}</code>{note_line}{user_msg_block}\n\n"
         f"<i>ဤ message ကို Reply လုပ်ပြီး စာ/ပုံ/ဗီဒီယို/ဖိုင် ပို့ပါက User ဆီ တိုက်ရိုက်ရောက်ပါမည်။</i>"
     )
     kwargs = {}
@@ -614,9 +590,13 @@ def handle_escalate_cmd(message):
         return
 
     target_uid = None
+    user_msg_text = ""
+
     if message.reply_to_message:
-        rep_id = str(message.reply_to_message.message_id)
+        rep = message.reply_to_message
+        rep_id = str(rep.message_id)
         target_uid = bot_data.get("support_map", {}).get(rep_id) or bot_data.get("owner_case_map", {}).get(rep_id)
+        user_msg_text = (rep.text or rep.caption or "").strip()
 
     parts = (message.text or "").split(maxsplit=2)
     note = ""
@@ -633,33 +613,8 @@ def handle_escalate_cmd(message):
         )
         return
 
-    _forward_case_to_owner_topic(int(target_uid), actor_id, note)
+    _forward_case_to_owner_topic(int(target_uid), actor_id, note, user_msg_text)
     bot.reply_to(message, f"✅ User <code>{target_uid}</code> ကိစ္စကို Owner Chat ထဲ လွှဲပေးပြီးပါပြီ။")
-
-
-@bot.message_handler(
-    func=lambda m: (
-        m.chat.id == OWNER_ESCALATION_CHAT_ID
-        and getattr(m, "message_thread_id", None) == OWNER_ESCALATION_TOPIC_ID
-        and m.reply_to_message is not None
-        and not (m.text or m.caption or "").startswith("/")
-    ),
-    content_types=["text", "photo", "video", "document"],
-)
-def handle_owner_topic_reply_to_user(message):
-    if message.from_user.id != OWNER_ID and not check_admin_permission(message.from_user.id, "can_reply_support"):
-        return
-    rep_id = str(message.reply_to_message.message_id)
-    target_uid = bot_data.get("owner_case_map", {}).get(rep_id) or bot_data.get("support_map", {}).get(rep_id)
-    if not target_uid:
-        return
-
-    raw_cap = None if message.content_type == "text" else (message.caption or None)
-    try:
-        kind = _send_media_or_text_to_user(int(target_uid), message, caption_override=raw_cap)
-        bot.reply_to(message, f"✅ User <code>{target_uid}</code> ဆီ {kind} ပြန်ပို့ပြီးပါပြီ။")
-    except Exception as e:
-        bot.reply_to(message, f"❌ ပို့မရပါ: <code>{e}</code>")
     
 def _parse_direct_user_command(raw_text: str):
     """
