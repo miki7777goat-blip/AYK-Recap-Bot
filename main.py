@@ -556,6 +556,67 @@ def handle_unban_cmd(message):
         banned.remove(target_id)
         save_data(bot_data, immediate_supabase=True)
     bot.reply_to(message, f"✅ User <code>{target_id}</code> ကို Unban လိုက်ပါပြီ။")
+def _parse_direct_user_command(raw_text: str):
+    """
+    Matches '/<digits> <optional rest>'
+    Returns (target_uid: int, rest_text: str) or None
+    """
+    if not raw_text:
+        return None
+    m = re.match(r"^/(\d+)(?:\s+([\s\S]*))?$", raw_text.strip())
+    if not m:
+        return None
+    return int(m.group(1)), (m.group(2) or "").strip()
+
+@bot.message_handler(
+    func=lambda m: (
+        (ADMIN_GROUP_ID and m.chat.id == ADMIN_GROUP_ID)
+        or (m.chat.type == "private" and m.from_user.id == OWNER_ID)
+    )
+    and bool(_parse_direct_user_command(m.text or m.caption or "")),
+    content_types=["text", "photo", "video", "document"],
+)
+def handle_direct_dm_by_id(message):
+    actor_id = message.from_user.id
+    if not check_admin_permission(actor_id, "can_reply_support"):
+        bot.reply_to(message, "❌ User ဆီ Message ပို့ရန် ခွင့်ပြုချက် မရှိပါ။")
+        return
+
+    raw = message.text if message.content_type == "text" else (message.caption or "")
+    parsed = _parse_direct_user_command(raw)
+    if not parsed:
+        return
+
+    target_uid, body = parsed
+
+    try:
+        if message.content_type == "photo":
+            photo_id = message.photo[-1].file_id
+            bot.send_photo(target_uid, photo_id, caption=body or None)
+            bot.reply_to(message, f"✅ User <code>{target_uid}</code> ဆီ ပုံ ပို့ပြီးပါပြီ။")
+
+        elif message.content_type == "video":
+            video_id = message.video.file_id
+            bot.send_video(target_uid, video_id, caption=body or None)
+            bot.reply_to(message, f"✅ User <code>{target_uid}</code> ဆီ ဗီဒီယို ပို့ပြီးပါပြီ။")
+
+        elif message.content_type == "document":
+            doc_id = message.document.file_id
+            bot.send_document(target_uid, doc_id, caption=body or None)
+            bot.reply_to(message, f"✅ User <code>{target_uid}</code> ဆီ ဖိုင် ပို့ပြီးပါပြီ။")
+
+        else:
+            if not body:
+                bot.reply_to(message, "အသုံးပြုပုံ: <code>/user_id message</code> (ဥပမာ: <code>/8386338618 hi</code>)")
+                return
+            bot.send_message(target_uid, f"💬 <b>Admin Message:</b>\n{body}")
+            bot.reply_to(message, f"✅ User <code>{target_uid}</code> ဆီ စာ ပို့ပြီးပါပြီ။")
+
+    except Exception as e:
+        bot.reply_to(
+            message,
+            f"❌ User <code>{target_uid}</code> ဆီ ပို့မရပါ။ (User က Bot ကို <code>/start</code> မလုပ်ထားသေးခြင်း သို့မဟုတ် Bot ကို Block ထားခြင်း ဖြစ်နိုင်ပါသည်)\n<code>{e}</code>",
+                        )
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in ("💬 Chat with Admin", "📩 Support"))
 def handle_support_prompt(message):
