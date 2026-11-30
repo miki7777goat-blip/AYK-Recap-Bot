@@ -339,3 +339,233 @@ def handle_payment_photo(message: types.Message):
         "Admin များမှ စစ်ဆေးပြီး Plan ဖွင့်ပေးပါလိမ့်မယ်။"
     )
 
+# =====================================================================
+# PART 4: ADMIN GROUP CONTROLS, GRANULAR PERMISSIONS & SUPPORT REPLY
+# =====================================================================
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("ord_app_", "ord_rej_", "ord_ban_")))
+def handle_admin_order_actions(call: types.CallbackQuery):
+    actor_id = call.from_user.id
+    parts = call.data.split("_", 2)
+    action = parts[1]   # app | rej | ban
+    order_id = parts[2]
+
+    order = bot_data["orders"].get(order_id)
+    if not order:
+        bot.answer_callback_query(call.id, "Order မတွေ့ပါ။", show_alert=True)
+        return
+
+    if action == "app":
+        if not has_perm(actor_id, "can_approve"):
+            bot.answer_callback_query(call.id, "❌ Approve လုပ်ပိုင်ခွင့် (can_approve) မရှိပါ။", show_alert=True)
+            return
+        if order["status"] != "pending":
+            bot.answer_callback_query(call.id, f"ဤ Order ကို {order['status']} လုပ်ပြီးသား ဖြစ်ပါသည်။", show_alert=True)
+            return
+
+        uid_str = str(order["user_id"])
+        u = bot_data["users"].setdefault(uid_str, {
+            "name": "User", "username": "", "plan": "free", "expires_at": 0, "banned": False
+        })
+        now = int(time.time())
+        base_ts = u["expires_at"] if u.get("expires_at", 0) > now else now
+        new_exp = base_ts + 30 * 86400
+
+        u["plan"] = order["plan"]
+        u["expires_at"] = new_exp
+        order["status"] = "approved"
+        save_data(bot_data)
+
+        try:
+            bot.send_message(
+                order["user_id"],
+                f"🎉 <b>ဂုဏ်ယူပါသည်!</b>\n"
+                f"သင့်ရဲ့ <b>{order['plan'].upper()} Plan</b> ကို အတည်ပြုပေးပြီးပါပြီ။\n"
+                f"• Order ID: <code>{order_id}</code>\n"
+                f"• သက်တမ်းကုန်ဆုံးချိန်: <code>{format_expiry(new_exp)}</code>"
+            )
+        except Exception as e:
+            logger.warning(f"Could not notify user {order['user_id']}: {e}")
+
+        updated_cap = (
+            f"{call.message.caption}\n\n"
+            f"✅ <b>APPROVED</b> by {call.from_user.first_name} (<code>{actor_id}</code>)"
+        )
+        bot.edit_message_caption(caption=updated_cap, chat_id=call.message.chat.id, message_id=call.message.message_id)
+        bot.answer_callback_query(call.id, "Approved & Plan Activated!")
+
+    elif action == "rej":
+        if not has_perm(actor_id, "can_reject"):
+            bot.answer_callback_query(call.id, "❌ Reject လုပ်ပိုင်ခွင့် (can_reject) မရှိပါ။", show_alert=True)
+            return
+        if order["status"] != "pending":
+            bot.answer_callback_query(call.id, f"ဤ Order ကို {order['status']} လုပ်ပြီးသား ဖြစ်ပါသည်။", show_alert=True)
+            return
+
+        order["status"] = "rejected"
+        save_data(bot_data)
+
+        try:
+            bot.send_message(
+                order["user_id"],
+                f"❌ <b>ငွေလွှဲပြေစာ ပယ်ချခံရပါသည်</b>\n"
+                f"Order ID: <code>{order_id}</code> — အချက်အလက် ထပ်မံစစ်ဆေးပြီး ပြန်လည်ပို့ပေးပါ။"
+            )
+        except Exception as e:
+            logger.warning(f"Could not notify user {order['user_id']}: {e}")
+
+        updated_cap = (
+            f"{call.message.caption}\n\n"
+            f"❌ <b>REJECTED</b> by {call.from_user.first_name} (<code>{actor_id}</code>)"
+        )
+        bot.edit_message_caption(caption=updated_cap, chat_id=call.message.chat.id, message_id=call.message.message_id)
+        bot.answer_callback_query(call.id, "Rejected!")
+
+    elif action == "ban":
+        if not has_perm(actor_id, "can_ban_spam"):
+            bot.answer_callback_query(call.id, "❌ Ban လုပ်ပိုင်ခွင့် (can_ban_spam) မရှိပါ။", show_alert=True)
+            return
+
+        uid_str = str(order["user_id"])
+        u = bot_data["users"].setdefault(uid_str, {
+            "name": "User", "username": "", "plan": "free", "expires_at": 0, "banned": False
+        })
+        u["banned"] = True
+        order["status"] = "banned"
+        save_data(bot_data)
+
+        updated_cap = (
+            f"{call.message.caption}\n\n"
+            f"🚫 <b>BANNED (SPAM)</b> by {call.from_user.first_name} (<code>{actor_id}</code>)"
+        )
+        bot.edit_message_caption(caption=updated_cap, chat_id=call.message.chat.id, message_id=call.message.message_id)
+        bot.answer_callback_query(call.id, "User banned for spam!")
+
+
+@bot.message_handler(
+    func=lambda m: m.chat.id == ADMIN_GROUP_ID and m.reply_to_message is not None,
+    content_types=["text", "photo"]
+)
+def handle_admin_group_reply(message: types.Message):
+    actor_id = message.from_user.id
+    if not has_perm(actor_id, "can_reply_support"):
+        bot.reply_to(message, "❌ Support စာပြန်ပိုင်ခွင့် (can_reply_support) မရှိပါ။")
+        return
+
+    replied_id = str(message.reply_to_message.message_id)
+    target_user_id = bot_data["support_map"].get(replied_id)
+    if not target_user_id:
+        return
+
+    try:
+        if message.content_type == "text":
+            bot.send_message(
+                target_user_id,
+                f"💬 <b>Admin မှ ပြန်ကြားချက်:</b>\n{message.text}"
+            )
+        elif message.content_type == "photo":
+            bot.send_photo(
+                target_user_id,
+                message.photo[-1].file_id,
+                caption=f"💬 <b>Admin မှ ပြန်ကြားချက်:</b>\n{message.caption or ''}"
+            )
+        bot.reply_to(message, "✅ User ထံသို့ ပို့ပြီးပါပြီ။")
+    except Exception as e:
+        bot.reply_to(message, f"⚠️ User ထံ ပို့မရပါ: {e}")
+
+
+# Super Admin commands for managing granular permissions & general support messages
+@bot.message_handler(commands=["setperm"])
+def cmd_setperm(message: types.Message):
+    if not is_super_admin(message.from_user.id):
+        bot.reply_to(message, "❌ Super Admin သာ အသုံးပြုနိုင်ပါသည်။")
+        return
+    # Usage: /setperm <user_id> <perm_name> <on|off>
+    # perm_name: can_approve | can_reject | can_reply_support | can_ban_spam
+    args = message.text.split()
+    if len(args) != 4 or not args[1].isdigit():
+        bot.reply_to(
+            message,
+            "အသုံးပြုပုံ:\n<code>/setperm USER_ID can_approve|can_reject|can_reply_support|can_ban_spam on|off</code>"
+        )
+        return
+
+    target_uid = args[1]
+    perm_name = args[2]
+    state_str = args[3].lower()
+
+    valid_perms = ("can_approve", "can_reject", "can_reply_support", "can_ban_spam")
+    if perm_name not in valid_perms or state_str not in ("on", "off"):
+        bot.reply_to(message, "❌ Permission အမည် သို့မဟုတ် on/off မှားယွင်းနေပါသည်။")
+        return
+
+    perms = bot_data["admins"].setdefault(target_uid, {
+        "can_approve": False,
+        "can_reject": False,
+        "can_reply_support": False,
+        "can_ban_spam": False,
+    })
+    perms[perm_name] = (state_str == "on")
+    save_data(bot_data)
+
+    bot.reply_to(
+        message,
+        f"✅ Admin <code>{target_uid}</code> အတွက် <code>{perm_name}</code> = <b>{state_str.upper()}</b> သတ်မှတ်ပြီးပါပြီ။"
+    )
+
+
+@bot.message_handler(commands=["perms"])
+def cmd_perms(message: types.Message):
+    if not is_super_admin(message.from_user.id):
+        return
+    if not bot_data["admins"]:
+        bot.reply_to(message, "Admin permission list လွတ်နေပါသည်။")
+        return
+    lines = ["🛡️ <b>Admin Permissions List</b>"]
+    for uid, p in bot_data["admins"].items():
+        lines.append(
+            f"\n• ID: <code>{uid}</code>\n"
+            f"  approve={p.get('can_approve')} | reject={p.get('can_reject')}\n"
+            f"  reply={p.get('can_reply_support')} | ban_spam={p.get('can_ban_spam')}"
+        )
+    bot.reply_to(message, "\n".join(lines))
+
+
+@bot.message_handler(commands=["getemojis"])
+def cmd_getemojis(message: types.Message):
+    if not is_super_admin(message.from_user.id):
+        return
+    if not EMOJI_PACKS:
+        bot.reply_to(message, "ℹ️ <code>EMOJI_PACKS</code> list ထဲတွင် Pack Name ထည့်သွင်းရန် လိုအပ်ပါသည်။")
+        return
+    out_lines = ["🎨 <b>Custom Emoji IDs</b>"]
+    for pack_name in EMOJI_PACKS:
+        try:
+            sticker_set = bot.get_sticker_set(pack_name)
+            out_lines.append(f"\n📦 <b>{pack_name}</b>")
+            for st in sticker_set.stickers:
+                out_lines.append(f"• {st.emoji or '▫️'} <code>{st.custom_emoji_id}</code>")
+        except Exception as e:
+            out_lines.append(f"\n⚠️ <b>{pack_name}</b>: {e}")
+    bot.reply_to(message, "\n".join(out_lines))
+
+
+@bot.message_handler(content_types=["text"], func=lambda m: m.chat.type == "private" and not m.text.startswith("/"))
+def handle_user_support_text(message: types.Message):
+    u = ensure_user(message.from_user)
+    if u.get("banned"):
+        return
+    if bot_data["settings"].get("maintenance") and not is_super_admin(message.from_user.id):
+        return
+
+    fwd = bot.send_message(
+        ADMIN_GROUP_ID,
+        f"💬 <b>Support Message</b>\n"
+        f"• From: {message.from_user.first_name} (<code>{message.from_user.id}</code>)\n"
+        f"• Message: {message.text}\n\n"
+        "Reply ၍ ပြန်စာရေးပို့နိုင်ပါသည်။"
+    )
+    bot_data["support_map"][str(fwd.message_id)] = message.from_user.id
+    save_data(bot_data)
+    bot.send_message(message.chat.id, "✅ သင့်စာကို Support အဖွဲ့ထံ ပို့ပေးပြီးပါပြီ။")
+
