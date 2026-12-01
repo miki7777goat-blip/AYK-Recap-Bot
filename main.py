@@ -314,7 +314,7 @@ def main_menu_keyboard(user_id: int) -> types.ReplyKeyboardMarkup:
         types.KeyboardButton("🎁 Referral"),
         types.KeyboardButton("💬 Chat with Admin"),
         types.KeyboardButton("📩 Support"),
-        types.KeyboardButton("📜 Policy"),
+        types.KeyboardButton("📜 Policy&လမ်းညွှန်"),
     )
     if user_id == OWNER_ID:
         markup.add(types.KeyboardButton("⚙️ Owner Menu"))
