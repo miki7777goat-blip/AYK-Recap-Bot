@@ -959,7 +959,7 @@ def handle_support_menu(message):
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "📜 Policy")
-def handle_policy(message):
+def handle_policy_&_လမ်းညွှန်_(message):
     if is_user_banned(message.from_user.id):
         bot.reply_to(message, get_notification_text("banned_msg"))
         return
