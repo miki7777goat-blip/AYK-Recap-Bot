@@ -897,4 +897,565 @@ def handle_unban_cmd(message):
         banned.remove(target_id)
         save_data(bot_data, immediate_supabase=True)
     bot.reply_to(message, f"✅ User <code>{target_id}</code> ကို Unban လိုက်ပါပြီ။")
-    
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in ("📩 Support", "💬 Chat with Admin"))
+def handle_support_menu(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    register_or_update_user(message.from_user)
+
+    if message.text == "📩 Support":
+        _user_states[uid] = {"step": "WAITING_SUPPORT", "route": "support"}
+        owner_user = (bot_data.get("settings", {}).get("support_username") or "boostmmowner").lstrip("@")
+        bot.send_message(
+            message.chat.id,
+            f"📩 <b>Support & Owner Contact</b>\n"
+            f"• Owner: <b>@{owner_user}</b>\n\n"
+            f"စာ၊ ပုံ၊ ဗီဒီယို၊ ဖိုင်၊ voice၊ sticker အစရှိသည်တို့ကို ဤ Chat ထဲတွင် ပို့နိုင်ပါသည်။\n"
+            f"<i>ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ။</i>",
+        )
+    else:
+        _user_states[uid] = {"step": "WAITING_SUPPORT", "route": "admin_chat"}
+        prompt = get_notification_text("support_prompt")
+        bot.send_message(
+            message.chat.id,
+            f"💬 <b>Chat with Admin</b>\n\n{prompt}\n\n"
+            f"<i>ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ။</i>",
+        )
+
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "📜 Policy")
+def handle_policy(message):
+    if is_user_banned(message.from_user.id):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    bot.send_message(message.chat.id, get_notification_text("policy_msg"))
+
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and _user_states.get(m.from_user.id, {}).get("step") == "WAITING_SUPPORT",
+    content_types=["text", "photo", "video", "document", "audio", "voice", "animation", "sticker", "video_note", "location", "contact"],
+)
+def handle_user_support_message(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        _user_states.pop(uid, None)
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    state = _user_states.get(uid, {})
+    route = state.get("route", "admin_chat")
+    register_or_update_user(message.from_user)
+
+    if not ADMIN_GROUP_ID or int(ADMIN_GROUP_ID) == 0:
+        _user_states.pop(uid, None)
+        bot.send_message(message.chat.id, "❌ ADMIN_GROUP_ID မသတ်မှတ်ရသေးပါ။")
+        return
+
+    try:
+        if route == "support":
+            _send_user_item_to_topic(
+                target_uid=uid,
+                message=message,
+                dest_chat_id=int(ADMIN_GROUP_ID),
+                topic_id=int(OWNER_TOPIC_ID or 0),
+                title_label="📩 <b>Support / Owner Contact</b>",
+                map_name="owner_case_map",
+            )
+            _user_states.pop(uid, None)
+            bot.send_message(message.chat.id, "✅ Owner Topic သို့ ပို့ပြီးပါပြီ။")
+        else:
+            _send_user_item_to_topic(
+                target_uid=uid,
+                message=message,
+                dest_chat_id=int(ADMIN_GROUP_ID),
+                topic_id=int(ADMIN_CHAT_ID or 0),
+                title_label="💬 <b>Chat with Admin</b>",
+                map_name="support_map",
+            )
+            _user_states.pop(uid, None)
+            bot.send_message(message.chat.id, "✅ Admin Topic သို့ ပို့ပြီးပါပြီ။")
+    except Exception as e:
+        _user_states.pop(uid, None)
+        bot.send_message(message.chat.id, f"❌ ပို့ရာတွင် Error တက်ပါသည်: <code>{e}</code>")
+
+
+@bot.message_handler(commands=["escalate", "owner"])
+def handle_escalate(message):
+    actor_id = message.from_user.id
+    if actor_id != OWNER_ID and not check_admin_permission(actor_id, "can_reply_support"):
+        bot.reply_to(message, "❌ ခွင့်ပြုချက် မရှိပါ။")
+        return
+
+    target_uid = None
+    user_msg_text = ""
+    source_msg = None
+
+    if message.reply_to_message:
+        rep = message.reply_to_message
+        source_msg = rep
+        rep_id = str(rep.message_id)
+        mapped = (
+            bot_data.get("support_map", {}).get(rep_id)
+            or bot_data.get("owner_case_map", {}).get(rep_id)
+        )
+        target_uid = int(mapped) if mapped is not None else _extract_uid_from_message(rep)
+        user_msg_text = (rep.text or rep.caption or "").strip()
+
+    parts = (message.text or "").split(maxsplit=1)
+    arg_str = parts[1].strip() if len(parts) >= 2 else ""
+    note = ""
+
+    if not target_uid:
+        if arg_str:
+            id_and_note = arg_str.split(maxsplit=1)
+            if id_and_note[0].isdigit():
+                target_uid = int(id_and_note[0])
+                note = id_and_note[1].strip() if len(id_and_note) >= 2 else ""
+    else:
+        note = arg_str
+
+    if not target_uid:
+        bot.reply_to(
+            message,
+            "⚠️ Message ကို Reply လုပ်ပြီး <code>/escalate</code> (သို့မဟုတ် <code>/escalate မှာကြားချက်</code>) ရိုက်ပါ\n"
+            "သို့မဟုတ် <code>/escalate &lt;user_id&gt; [မှာကြားချက်]</code> ရိုက်ပါ။",
+        )
+        return
+
+    sent = _forward_to_owner_topic(
+        target_uid=target_uid,
+        actor_id=actor_id,
+        note_text=note,
+        user_msg_text=user_msg_text,
+        source_message=source_msg,
+    )
+    if sent:
+        status_msg = "မှာကြားချက်နှင့်အတူ " if note else ""
+        bot.reply_to(message, f"✅ User <code>{target_uid}</code> ကို {status_msg}Owner Topic ထံ လွှဲပြီးပါပြီ။")
+    else:
+        bot.reply_to(message, "❌ ADMIN_GROUP_ID မသတ်မှတ်ရသေးပါ။")
+
+
+@bot.message_handler(
+    func=lambda m: (
+        m.reply_to_message is not None
+        and (m.from_user.id == OWNER_ID or check_admin_permission(m.from_user.id, "can_reply_support"))
+    ),
+    content_types=["text", "photo", "video", "document", "audio", "voice", "animation", "sticker"],
+)
+def handle_admin_or_owner_reply(message):
+    rep = message.reply_to_message
+    rep_id = str(rep.message_id)
+
+    owner_uid = bot_data.get("owner_case_map", {}).get(rep_id)
+    if owner_uid is not None:
+        try:
+            kind = _send_to_user(int(owner_uid), message, prefix="Owner Reply")
+            bot.reply_to(message, f"✅ User <code>{owner_uid}</code> ဆီ ({kind}) ပြန်ပို့ပြီးပါပြီ။")
+        except Exception as e:
+            bot.reply_to(message, f"❌ Error: <code>{e}</code>")
+        return
+
+    sup_uid = bot_data.get("support_map", {}).get(rep_id)
+    if sup_uid is not None:
+        try:
+            kind = _send_to_user(int(sup_uid), message, prefix="Admin Reply")
+            bot.reply_to(message, f"✅ User <code>{sup_uid}</code> ဆီ ({kind}) ပြန်ပို့ပြီးပါပြီ။")
+        except Exception as e:
+            bot.reply_to(message, f"❌ Error: <code>{e}</code>")
+        return
+
+    fallback_uid = _extract_uid_from_message(rep)
+    if fallback_uid is not None:
+        try:
+            kind = _send_to_user(fallback_uid, message, prefix="Reply")
+            bot.reply_to(message, f"✅ User <code>{fallback_uid}</code> ဆီ ({kind}) ပြန်ပို့ပြီးပါပြီ။")
+        except Exception as e:
+            bot.reply_to(message, f"❌ Error: <code>{e}</code>")    
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.from_user.id == OWNER_ID and m.text == "⚙️ Owner Menu")
+def handle_owner_menu(message):
+    _user_states.pop(OWNER_ID, None)
+    bot.send_message(message.chat.id, build_owner_panel_text(), reply_markup=owner_panel_keyboard())
+
+
+@bot.callback_query_handler(func=lambda call: call.from_user.id == OWNER_ID)
+def handle_owner_callbacks(call):
+    data = call.data
+    st = bot_data.setdefault("settings", {})
+
+    if data == "back_owner_panel":
+        _user_states.pop(OWNER_ID, None)
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(
+            build_owner_panel_text(),
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=owner_panel_keyboard(),
+        )
+        return
+
+    if data == "sync_supa_now":
+        ok = sync_to_supabase_now(bot_data)
+        bot.answer_callback_query(call.id, "✅ Supabase Sync OK" if ok else "❌ Supabase Sync Failed", show_alert=True)
+        bot.edit_message_text(
+            build_owner_panel_text(),
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=owner_panel_keyboard(),
+        )
+        return
+
+    if data == "view_settings":
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, build_owner_panel_text())
+        return
+
+    edit_prompts = {
+        "edit_kpay": ("SET_KPAY", "KPay ဖုန်းနံပါတ်နှင့် အမည်ကို ပို့ပါ (ဥပမာ: 09123456789 | Ko Myo):"),
+        "edit_wave": ("SET_WAVE", "Wave ဖုန်းနံပါတ်နှင့် အမည်ကို ပို့ပါ (ဥပမာ: 09123456789 | Ko Myo):"),
+        "edit_pay_note": ("SET_PAY_NOTE", "Payment Note အသစ်ကို ရိုက်ပို့ပါ:"),
+        "edit_pro_price": ("SET_PRO_PRICE", "Pro Plan ဈေးနှုန်း အသစ်ကို ရိုက်ပို့ပါ (ဥပမာ: 10,000 Ks / 1 Month):"),
+        "edit_vip_price": ("SET_VIP_PRICE", "VIP Plan ဈေးနှုန်း အသစ်ကို ရိုက်ပို့ပါ (ဥပမာ: 25,000 Ks / 1 Month):"),
+        "edit_ref_rate": ("SET_REF_RATE", "Referral Rate (ကိန်းဂဏန်း/သတ်မှတ်ချက်) ကို ရိုက်ပို့ပါ (ဥပမာ: 250 Ks / ယောက်):"),
+        "edit_ref_targets": ("SET_REF_TARGETS", "Pro Ref Target နှင့် VIP Ref Target ကို ရိုက်ပို့ပါ (ဥပမာ: 12 | 20):"),
+        "edit_support": ("SET_SUPPORT", "Support / Owner Username (@ မပါ) ကို ရိုက်ပို့ပါ:"),
+        "broadcast_start": ("SET_BROADCAST", "Users အားလုံးထံ ပို့မည့် Broadcast စာကို ရိုက်ပို့ပါ:"),
+    }
+
+    if data in edit_prompts:
+        step_name, prompt_text = edit_prompts[data]
+        _user_states[OWNER_ID] = {"step": step_name}
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, f"{prompt_text}\n(ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)")
+        return
+
+    if data == "adm_menu":
+        admins = bot_data.get("admin_config", {}).get("admins", {})
+        lines = ["👮 <b>Admin List</b>"]
+        if not admins:
+            lines.append("Admin မရှိသေးပါ။")
+        else:
+            for aid in admins:
+                lines.append(f"• {_format_user_label(aid)}")
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        markup.add(
+            types.InlineKeyboardButton("➕ Add Admin", callback_data="adm_add"),
+            types.InlineKeyboardButton("➖ Remove Admin", callback_data="adm_remove"),
+        )
+        for aid in admins:
+            markup.add(types.InlineKeyboardButton(f"🔧 Perms: {aid}", callback_data=f"adm_perms_{aid}"))
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, "\n".join(lines), reply_markup=markup)
+        return
+
+    if data == "adm_add":
+        _user_states[OWNER_ID] = {"step": "ADM_ADD"}
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, "ထည့်မည့် Admin ၏ Telegram User ID ကို ရိုက်ပို့ပါ: (ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)")
+        return
+
+    if data == "adm_remove":
+        _user_states[OWNER_ID] = {"step": "ADM_REMOVE"}
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, "ဖယ်ရှားမည့် Admin ၏ Telegram User ID ကို ရိုက်ပို့ပါ: (ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)")
+        return
+
+    if data.startswith("adm_perms_"):
+        aid_str = data.replace("adm_perms_", "", 1)
+        adm = bot_data.get("admin_config", {}).get("admins", {}).get(aid_str, {})
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(
+            f"🔧 Permissions for {_format_user_label(aid_str)}:",
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=single_admin_perm_keyboard(aid_str, adm),
+        )
+        return
+
+    if data.startswith("adm_toggle_"):
+        rest = data.replace("adm_toggle_", "", 1)
+        aid_str = rest.split("_")[-1]
+        perm_key = rest[: -(len(aid_str) + 1)]
+        adm = bot_data.setdefault("admin_config", {}).setdefault("admins", {}).setdefault(aid_str, {})
+        adm[perm_key] = not bool(adm.get(perm_key, False))
+        save_data(bot_data, immediate_supabase=True)
+        bot.answer_callback_query(call.id, "Updated & Synced")
+        bot.edit_message_reply_markup(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=single_admin_perm_keyboard(aid_str, adm),
+        )
+        return
+
+    if data == "uc_menu":
+        known_cnt = len(bot_data.get("known_users", {}))
+        banned_list = bot_data.get("banned_users", [])
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        markup.add(
+            types.InlineKeyboardButton("💎 Set User Plan", callback_data="uc_set_plan"),
+            types.InlineKeyboardButton("🚫 Ban User", callback_data="uc_ban"),
+            types.InlineKeyboardButton("✅ Unban User", callback_data="uc_unban"),
+            types.InlineKeyboardButton("📋 Banned List", callback_data="uc_banned_list"),
+        )
+        bot.answer_callback_query(call.id)
+        bot.send_message(
+            call.message.chat.id,
+            f"👥 <b>User Control</b>\n"
+            f"• Known Users: <b>{known_cnt}</b> | Banned Users: <b>{len(banned_list)}</b>\n"
+            f"• Commands: <code>/ban user_id</code> , <code>/unban user_id</code>",
+            reply_markup=markup,
+        )
+        return
+
+    if data == "uc_set_plan":
+        _user_states[OWNER_ID] = {"step": "UC_SET_PLAN"}
+        bot.answer_callback_query(call.id)
+        bot.send_message(
+            call.message.chat.id,
+            "User ID နှင့် Plan ကို ရိုက်ပို့ပါ (ဥပမာ: <code>123456789 | PRO</code> — FREE / PRO / VIP):\n(ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)",
+        )
+        return
+
+    if data == "uc_ban":
+        _user_states[OWNER_ID] = {"step": "UC_BAN"}
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, "Ban လုပ်မည့် User ၏ Telegram User ID ကို ရိုက်ပို့ပါ:\n(ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)")
+        return
+
+    if data == "uc_unban":
+        _user_states[OWNER_ID] = {"step": "UC_UNBAN"}
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, "Unban လုပ်မည့် User ၏ Telegram User ID ကို ရိုက်ပို့ပါ:\n(ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)")
+        return
+
+    if data == "uc_banned_list":
+        banned_list = bot_data.get("banned_users", [])
+        lines = ["🚫 <b>Banned Users</b>"]
+        if not banned_list:
+            lines.append("Banned ဖြစ်နေသူ မရှိပါ။")
+        else:
+            for bid in banned_list:
+                lines.append(f"• {_format_user_label(str(bid))}")
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, "\n".join(lines))
+        return
+
+    if data == "notif_menu":
+        bot.answer_callback_query(call.id)
+        bot.send_message(
+            call.message.chat.id,
+            build_notification_summary_text(),
+            reply_markup=notification_mgmt_keyboard(),
+        )
+        return
+
+    if data.startswith("notif_edit_"):
+        notif_key = data.replace("notif_edit_", "", 1)
+        if notif_key not in NOTIFICATION_LABELS:
+            bot.answer_callback_query(call.id, "Invalid key", show_alert=True)
+            return
+        cur_val = get_notification_text(notif_key)
+        _user_states[OWNER_ID] = {"step": "EDIT_NOTIF", "notif_key": notif_key}
+        bot.answer_callback_query(call.id)
+        bot.send_message(
+            call.message.chat.id,
+            f"✏️ <b>Edit {NOTIFICATION_LABELS[notif_key]}</b> (<code>{notif_key}</code>)\n"
+            f"လက်ရှိစာ:\n<code>{cur_val}</code>\n\n"
+            f"Message အသစ်ကို ရိုက်ပို့ပါ။ (ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)",
+        )
+        return
+
+    if data == "notif_reset_all":
+        bot_data["notifications"] = json.loads(json.dumps(DEFAULT_DATA["notifications"]))
+        save_data(bot_data, immediate_supabase=True)
+        bot.answer_callback_query(call.id, "✅ Default Notifications Reset & Synced", show_alert=True)
+        bot.edit_message_text(
+            build_notification_summary_text(),
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=notification_mgmt_keyboard(),
+        )
+        return
+
+    bot.answer_callback_query(call.id)
+
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and m.from_user.id == OWNER_ID and OWNER_ID in _user_states,
+    content_types=["text"],
+)
+def handle_owner_input(message):
+    st_obj = _user_states.pop(OWNER_ID, {})
+    step = st_obj.get("step", "")
+    text = (message.text or "").strip()
+    st = bot_data.setdefault("settings", {})
+
+    if step == "SET_KPAY":
+        if "|" in text:
+            ph, nm = [x.strip() for x in text.split("|", 1)]
+            st["kpay_phone"], st["kpay_name"] = ph, nm
+        else:
+            st["kpay_phone"] = text
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, "✅ KPay ဆက်တင်ကို Supabase ထဲသို့ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "SET_WAVE":
+        if "|" in text:
+            ph, nm = [x.strip() for x in text.split("|", 1)]
+            st["wave_phone"], st["wave_name"] = ph, nm
+        else:
+            st["wave_phone"] = text
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, "✅ Wave ဆက်တင်ကို Supabase ထဲသို့ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "SET_PAY_NOTE":
+        st["payment_note"] = text
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, "✅ Payment Note ကို Supabase ထဲသို့ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "SET_PRO_PRICE":
+        st["pro_price"] = text
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, "✅ Pro Price ကို Supabase ထဲသို့ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "SET_VIP_PRICE":
+        st["vip_price"] = text
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, "✅ VIP Price ကို Supabase ထဲသို့ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "SET_REF_RATE":
+        st["ref_rate"] = text
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, "✅ Referral Rate ကို Supabase ထဲသို့ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "SET_REF_TARGETS":
+        if "|" in text:
+            p_t, v_t = [x.strip() for x in text.split("|", 1)]
+            st["pro_ref_target"] = p_t
+            st["vip_ref_target"] = v_t
+        else:
+            st["pro_ref_target"] = text
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, "✅ Pro/VIP Referral Targets ကို Supabase ထဲသို့ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "SET_SUPPORT":
+        st["support_username"] = text.lstrip("@")
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, "✅ Support / Owner Username ကို Supabase ထဲသို့ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "EDIT_NOTIF":
+        notif_key = st_obj.get("notif_key", "")
+        if notif_key not in NOTIFICATION_LABELS:
+            bot.reply_to(message, "❌ Notification key မှားယွင်းနေပါသည်။")
+            return
+        bot_data.setdefault("notifications", {})[notif_key] = text
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(
+            message,
+            f"✅ <b>{NOTIFICATION_LABELS[notif_key]}</b> ကို Update လုပ်ပြီး Supabase ထဲ သိမ်းဆည်းပြီးပါပြီ။",
+            reply_markup=notification_mgmt_keyboard(),
+        )
+
+    elif step == "ADM_ADD":
+        if not text.isdigit():
+            bot.reply_to(message, "❌ User ID က ဂဏန်းသီးသန့် ဖြစ်ရပါမည်။ (/cancel ဖြင့် ပယ်ဖျက်နိုင်သည်)")
+            return
+        admins = bot_data.setdefault("admin_config", {}).setdefault("admins", {})
+        admins[text] = {"can_approve": True, "can_reject": True, "can_ban_spam": False, "can_reply_support": True}
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, f"✅ Admin {_format_user_label(text)} ကို ထည့်ပြီးပါပြီ။")
+
+    elif step == "ADM_REMOVE":
+        if not text.isdigit():
+            bot.reply_to(message, "❌ User ID က ဂဏန်းသီးသန့် ဖြစ်ရပါမည်။ (/cancel ဖြင့် ပယ်ဖျက်နိုင်သည်)")
+            return
+        admins = bot_data.setdefault("admin_config", {}).setdefault("admins", {})
+        admins.pop(text, None)
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, f"✅ Admin <code>{text}</code> ကို ဖယ်ရှားပြီးပါပြီ။")
+
+    elif step == "UC_SET_PLAN":
+        if "|" not in text:
+            bot.reply_to(message, "❌ Format မှားနေပါသည်။ ဥပမာ: <code>123456789 | PRO</code>")
+            return
+        uid_part, plan_part = [x.strip() for x in text.split("|", 1)]
+        plan_upper = plan_part.upper()
+        if not uid_part.isdigit() or plan_upper not in ("FREE", "PRO", "VIP"):
+            bot.reply_to(message, "❌ User ID ဂဏန်းနှင့် Plan (FREE / PRO / VIP) မှန်ကန်စွာ ရိုက်ပါ။")
+            return
+        u_rec = bot_data.setdefault("known_users", {}).setdefault(
+            uid_part,
+            {"id": int(uid_part), "name": "User", "username": "", "plan": "FREE", "expires_at": "", "email": ""},
+        )
+        u_rec["plan"] = plan_upper
+        u_rec["expires_at"] = "—" if plan_upper == "FREE" else "30 Days Active"
+        save_data(bot_data, immediate_supabase=True)
+        try:
+            bot.send_message(int(uid_part), get_notification_text("plan_update_msg", plan=plan_upper))
+        except Exception:
+            pass
+        bot.reply_to(message, f"✅ {_format_user_label(uid_part)} ၏ Plan ကို <b>{plan_upper}</b> သို့ ပြောင်းပြီး Supabase ထဲ သိမ်းဆည်းပြီးပါပြီ။")
+
+    elif step == "UC_BAN":
+        if not text.isdigit():
+            bot.reply_to(message, "❌ User ID က ဂဏန်းသီးသန့် ဖြစ်ရပါမည်။")
+            return
+        target_id = int(text)
+        if target_id == OWNER_ID:
+            bot.reply_to(message, "⚠️ Owner ကို Ban လို့မရပါ။")
+            return
+        banned = bot_data.setdefault("banned_users", [])
+        if target_id not in banned:
+            banned.append(target_id)
+            save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, f"🚫 {_format_user_label(text)} ကို Ban လိုက်ပါပြီ။")
+
+    elif step == "UC_UNBAN":
+        if not text.isdigit():
+            bot.reply_to(message, "❌ User ID က ဂဏန်းသီးသန့် ဖြစ်ရပါမည်။")
+            return
+        target_id = int(text)
+        banned = bot_data.setdefault("banned_users", [])
+        if target_id in banned:
+            banned.remove(target_id)
+            save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, f"✅ {_format_user_label(text)} ကို Unban လိုက်ပါပြီ။")
+
+    elif step == "SET_BROADCAST":
+        sent_ok = 0
+        for uid_str in list(bot_data.get("known_users", {}).keys()):
+            try:
+                bot.send_message(int(uid_str), f"📢 <b>Announcement</b>\n\n{text}")
+                sent_ok += 1
+            except Exception:
+                pass
+        save_data(bot_data, immediate_supabase=True)
+        bot.reply_to(message, f"✅ Broadcast ကို User <b>{sent_ok}</b> ဦးထံ ပို့ပြီးပါပြီ။")
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"AYK Bot is alive!")
+
+    def log_message(self, format, *args):
+        return
+
+
+def run_health_server():
+    server = HTTPServer(("0.0.0.0", PORT), HealthCheckHandler)
+    print(f"Health server started on port {PORT}")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    threading.Thread(target=run_health_server, daemon=True).start()
+    if supabase_enabled():
+        print(f"Supabase sync enabled on table: {SUPABASE_TABLE}")
+        sync_to_supabase_now(bot_data)
+    else:
+        print("Supabase env vars not set")
+    print("Starting Telegram Bot Polling...")
+    bot.infinity_polling(skip_pending=True)
+        
