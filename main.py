@@ -461,8 +461,7 @@ def _send_to_user(target_uid: int, message: types.Message, prefix: str = "Reply"
     bot.send_message(target_uid, header)
     bot.copy_message(chat_id=target_uid, from_chat_id=message.chat.id, message_id=message.message_id)
     return ctype
-
-
+    
 def _send_user_item_to_topic(
     target_uid: int,
     message: types.Message,
@@ -478,46 +477,80 @@ def _send_user_item_to_topic(
     u_user = f"@{raw_user}" if raw_user else "—"
     u_plan = u.get("plan", "FREE")
 
-    info_text = (
+    header_text = (
         f"{title_label}\n"
+        f"📋 <b>အကြောင်းအရာ:</b>\n"
         f"• Name: {u_name} ({u_user})\n"
         f"• User ID: <code>{target_uid}</code>\n"
         f"• Plan: <b>{u_plan}</b>"
     )
 
+    send_kwargs = {"parse_mode": "HTML"}
+    if topic_id and int(topic_id) != 0:
+        send_kwargs["message_thread_id"] = int(topic_id)
+
+    ctype = message.content_type
+    raw_txt = (message.text or message.caption or "").strip()
+
+    if ctype == "text":
+        msg_section = (
+            f"\n━━━━━━━━━━━━━━\n"
+            f"💬 <b>User Massage:</b>\n"
+            f"<blockquote>{raw_txt}</blockquote>"
+            if raw_txt
+            else f"\n━━━━━━━━━━━━━━\n💬 <b>User Massage:</b> <i>(စာသားမပါပါ)</i>"
+        )
+        sent = bot.send_message(int(dest_chat_id), f"{header_text}{msg_section}", **send_kwargs)
+        with _data_lock:
+            target_map = bot_data.setdefault(map_name, {})
+            target_map[str(sent.message_id)] = target_uid
+        save_data(bot_data, immediate_supabase=True)
+        return sent, sent
+
+    combined_cap = (
+        f"{header_text}\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"💬 <b>User Massage:</b>\n"
+        f"<blockquote>{raw_txt}</blockquote>"
+        if raw_txt
+        else f"{header_text}\n━━━━━━━━━━━━━━\n💬 <b>User Massage:</b> <i>(Media File ပေးပို့ထားပါသည်)</i>"
+    )
     copy_kwargs = {
         "chat_id": int(dest_chat_id),
         "from_chat_id": message.chat.id,
         "message_id": message.message_id,
     }
-    info_kwargs = {"parse_mode": "HTML"}
     if topic_id and int(topic_id) != 0:
         copy_kwargs["message_thread_id"] = int(topic_id)
-        info_kwargs["message_thread_id"] = int(topic_id)
+
+    if ctype in ("photo", "video", "document", "audio", "voice", "animation"):
+        try:
+            copied = bot.copy_message(
+                **copy_kwargs,
+                caption=combined_cap,
+                parse_mode="HTML",
+            )
+            with _data_lock:
+                target_map = bot_data.setdefault(map_name, {})
+                target_map[str(copied.message_id)] = target_uid
+            save_data(bot_data, immediate_supabase=True)
+            return copied, copied
+        except Exception:
+            pass
 
     try:
         copied = bot.copy_message(**copy_kwargs)
     except Exception:
-        fwd_kwargs = {
-            "chat_id": int(dest_chat_id),
-            "from_chat_id": message.chat.id,
-            "message_id": message.message_id,
-        }
-        if topic_id and int(topic_id) != 0:
-            fwd_kwargs["message_thread_id"] = int(topic_id)
-        copied = bot.forward_message(**fwd_kwargs)
+        copied = bot.forward_message(**copy_kwargs)
 
-    info_sent = bot.send_message(int(dest_chat_id), info_text, **info_kwargs)
-
+    info_sent = bot.send_message(int(dest_chat_id), combined_cap, **send_kwargs)
     with _data_lock:
         target_map = bot_data.setdefault(map_name, {})
         target_map[str(copied.message_id)] = target_uid
         target_map[str(info_sent.message_id)] = target_uid
     save_data(bot_data, immediate_supabase=True)
-
     return copied, info_sent
-
-
+    
 def _forward_to_owner_topic(
     target_uid: int,
     actor_id: int,
