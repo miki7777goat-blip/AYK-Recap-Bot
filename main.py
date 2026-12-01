@@ -16,8 +16,8 @@ ADMIN_GROUP_ID = int(os.getenv("ADMIN_GROUP_ID", "0") or "0")
 OWNER_TOPIC_ID = int(os.getenv("OWNER_TOPIC_ID", "0") or "0")
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "0") or "0")
 
-WEBHOOK_URL = os.getenv("WEBHOOK_URL", "0") or "0")
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "0") or "0")
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", "https://aykrecaptool.lovable.app/api/public/subscription/update").strip()
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "OSv2efvHvWGB6b4l6jGsr87IZvyYLhMcH5V2YHuHgvSWKpJt").strip()
 PORT = int(os.getenv("PORT", "10000") or "10000")
 
 # ================= SUPABASE CONFIG =================
