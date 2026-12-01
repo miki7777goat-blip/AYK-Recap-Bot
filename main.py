@@ -314,7 +314,7 @@ def main_menu_keyboard(user_id: int) -> types.ReplyKeyboardMarkup:
         types.KeyboardButton("🎁 Referral"),
         types.KeyboardButton("💬 Chat with Admin"),
         types.KeyboardButton("📩 Support"),
-        types.KeyboardButton("📜 Policy&လမ်းညွှန်"),
+        types.KeyboardButton("📜 Policy"),
     )
     if user_id == OWNER_ID:
         markup.add(types.KeyboardButton("⚙️ Owner Menu"))
@@ -959,7 +959,7 @@ def handle_support_menu(message):
 
 
 @bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "📜 Policy")
-def handle_policy_&_လမ်းညွှန်_(message):
+def handle_policy(message):
     if is_user_banned(message.from_user.id):
         bot.reply_to(message, get_notification_text("banned_msg"))
         return
