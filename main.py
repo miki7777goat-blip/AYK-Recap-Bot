@@ -1407,7 +1407,7 @@ def handle_owner_input(message):
         admins.pop(text, None)
         save_data(bot_data, immediate_supabase=True)
         bot.reply_to(message, f"✅ Admin <code>{text}</code> ကို ဖယ်ရှားပြီးပါပြီ။")
-
+    
     elif step == "UC_SET_PLAN":
         if "|" not in text:
             bot.reply_to(message, "❌ Format မှားနေပါသည်။ ဥပမာ: <code>123456789 | PRO</code>")
@@ -1424,11 +1424,25 @@ def handle_owner_input(message):
         u_rec["plan"] = plan_upper
         u_rec["expires_at"] = "—" if plan_upper == "FREE" else "30 Days Active"
         save_data(bot_data, immediate_supabase=True)
+
+        wh_line = "\n⚠️ App Email မရှိသေးသဖြင့် App Webhook မခေါ်ရသေးပါ။"
+        user_email = (u_rec.get("email") or "").strip()
+        if user_email:
+            wh_res = call_subscription_webhook(user_email, plan_upper, 0 if plan_upper == "FREE" else 30)
+            if wh_res.get("success"):
+                wh_line = f"\n🌐 App Webhook: <b>Synced ({user_email})</b>"
+            else:
+                wh_line = f"\n⚠️ App Webhook Error: <code>{wh_res.get('error', '')}</code>"
+
         try:
             bot.send_message(int(uid_part), get_notification_text("plan_update_msg", plan=plan_upper))
         except Exception:
             pass
-        bot.reply_to(message, f"✅ {_format_user_label(uid_part)} ၏ Plan ကို <b>{plan_upper}</b> သို့ ပြောင်းပြီး Supabase ထဲ သိမ်းဆည်းပြီးပါပြီ။")
+        bot.reply_to(
+            message,
+            f"✅ {_format_user_label(uid_part)} ၏ Plan ကို <b>{plan_upper}</b> သို့ ပြောင်းပြီး Supabase ထဲ သိမ်းဆည်းပြီးပါပြီ။{wh_line}",
+           )
+           
 
     elif step == "UC_BAN":
         if not text.isdigit():
