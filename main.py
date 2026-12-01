@@ -16,8 +16,8 @@ ADMIN_GROUP_ID = int(os.getenv("ADMIN_GROUP_ID", "0") or "0")
 OWNER_TOPIC_ID = int(os.getenv("OWNER_TOPIC_ID", "0") or "0")
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "0") or "0")
 
-WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", "0") or "0")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "0") or "0")
 PORT = int(os.getenv("PORT", "10000") or "10000")
 
 # ================= SUPABASE CONFIG =================
