@@ -733,4 +733,155 @@ def _forward_to_owner_topic(
             case_map[str(copied_media.message_id)] = target_uid
     save_data(bot_data, immediate_supabase=True)
     return sent
-        
+@bot.message_handler(commands=["start"])
+def handle_start(message):
+    if message.chat.type != "private":
+        return
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+
+    u = register_or_update_user(message.from_user)
+    args = message.text.split()
+    if len(args) > 1 and args[1].startswith("ref_"):
+        ref_id_str = args[1].replace("ref_", "", 1).strip()
+        if ref_id_str.isdigit() and int(ref_id_str) != uid:
+            refs = bot_data.setdefault("referrals", {})
+            ref_list = refs.setdefault(ref_id_str, [])
+            if uid not in ref_list:
+                ref_list.append(uid)
+                save_data(bot_data, immediate_supabase=True)
+
+    text = get_notification_text("welcome_msg", full_name=u.get("name", "User"), user_id=str(uid))
+    bot.send_message(message.chat.id, text, reply_markup=main_menu_keyboard(uid))
+
+
+@bot.message_handler(commands=["linkemail", "changeemail"])
+def handle_link_email_cmd(message):
+    if message.chat.type != "private":
+        return
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    register_or_update_user(message.from_user)
+    _user_states[uid] = {"step": "USER_LINK_EMAIL"}
+    bot.send_message(message.chat.id, get_notification_text("link_account_prompt"))
+
+
+@bot.message_handler(commands=["cancel"])
+def handle_cancel(message):
+    _user_states.pop(message.from_user.id, None)
+    bot.reply_to(
+        message,
+        "✅ လက်ရှိလုပ်ဆောင်ချက်ကို ပယ်ဖျက်လိုက်ပါပြီ။",
+        reply_markup=main_menu_keyboard(message.from_user.id),
+    )
+
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "👤 Profile")
+def handle_profile(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    u = register_or_update_user(message.from_user)
+    text, markup = build_profile_view(uid, u)
+    bot.send_message(message.chat.id, text, reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data in ("link_account", "change_email", "open_profile"))
+def handle_profile_link_callbacks(call):
+    uid = call.from_user.id
+    if is_user_banned(uid):
+        bot.answer_callback_query(call.id, get_notification_text("banned_msg"), show_alert=True)
+        return
+    u = register_or_update_user(call.from_user)
+    bot.answer_callback_query(call.id)
+
+    if call.data == "open_profile":
+        _user_states.pop(uid, None)
+        text, markup = build_profile_view(uid, u)
+        bot.edit_message_text(
+            text,
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=markup,
+        )
+        return
+
+    _user_states[uid] = {"step": "USER_LINK_EMAIL"}
+    back_kb = types.InlineKeyboardMarkup().add(
+        types.InlineKeyboardButton("⬅️ Back to Profile", callback_data="open_profile")
+    )
+    bot.edit_message_text(
+        get_notification_text("link_account_prompt"),
+        chat_id=call.message.chat.id,
+        message_id=call.message.message_id,
+        reply_markup=back_kb,
+    )
+
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and _user_states.get(m.from_user.id, {}).get("step") == "USER_LINK_EMAIL",
+    content_types=["text"],
+)
+def handle_user_link_email_input(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        _user_states.pop(uid, None)
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    email_val = (message.text or "").strip().lower()
+    if not is_valid_email(email_val):
+        bot.reply_to(
+            message,
+            "❌ မှန်ကန်သော Email လိပ်စာ ထည့်သွင်းပါ (ဥပမာ: <code>user@example.com</code>) သို့မဟုတ် /cancel နှိပ်ပါ။",
+        )
+        return
+
+    set_user_linked_email(uid, message.from_user, email_val)
+    state_obj = _user_states.pop(uid, {})
+    next_plan = state_obj.get("next_plan")
+
+    bot.send_message(
+        message.chat.id,
+        get_notification_text("link_account_success", email=email_val),
+        reply_markup=main_menu_keyboard(uid),
+    )
+
+    if next_plan:
+        st = bot_data.get("settings", {})
+        _user_states[uid] = {"step": "WAITING_SLIP", "plan": next_plan, "email": email_val}
+        bot.send_message(
+            message.chat.id,
+            f"✅ Selected Plan: <b>{next_plan}</b>\n"
+            f"• Linked Email: <code>{email_val}</code>\n"
+            f"• {em('kpay')} KPay: <code>{st.get('kpay_phone', '')}</code> ({st.get('kpay_name', '')})\n"
+            f"• {em('wave')} Wave: <code>{st.get('wave_phone', '')}</code> ({st.get('wave_name', '')})\n"
+            f"• Note: {st.get('payment_note', '')}\n\n"
+            f"ယခု ငွေလွှဲ <b>Screenshot ဓာတ်ပုံ</b> ပို့ပေးပါ။ (ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)",
+        )
+
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "🎁 Referral")
+def handle_referral(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    register_or_update_user(message.from_user)
+    st = bot_data.get("settings", {})
+    ref_count = len(bot_data.get("referrals", {}).get(str(uid), []))
+    bot_info = bot.get_me()
+    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
+    bot.send_message(
+        message.chat.id,
+        f"🎁 <b>သင့် Referral Link</b>\n"
+        f"• Invited Count: <b>{ref_count}</b> ယောက်\n"
+        f"• Referral Rate: <b>{st.get('ref_rate', '250 Ks / ယောက်')}</b>\n"
+        f"• Pro Target: <b>{st.get('pro_ref_target', '12')}</b> ယောက် | VIP Target: <b>{st.get('vip_ref_target', '20')}</b> ယောက်\n"
+        f"• Link: <code>{ref_link}</code>",
+        )
+    
