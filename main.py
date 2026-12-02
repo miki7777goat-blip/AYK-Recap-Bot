@@ -539,4 +539,198 @@ def _apply_owner_user_plan(uid_str: str, plan_upper: str) -> str:
         pass
 
     return f"✅ {_format_user_label(uid_str)} ၏ Plan ကို <b>{plan_upper}</b> သို့ ပြောင်းပြီးပါပြီ။{wh_line}"
-    
+def _extract_uid_from_message(msg: Optional[types.Message]) -> Optional[int]:
+    if not msg:
+        return None
+    blob = f"{msg.text or ''}\n{msg.caption or ''}"
+    m = _USER_ID_PATTERN.search(blob)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _send_to_user(target_uid: int, message: types.Message, prefix: str = "Reply") -> str:
+    ctype = message.content_type
+    txt = (message.text or message.caption or "").strip()
+    header = f"📩 <b>{prefix}:</b>"
+
+    if ctype == "text":
+        bot.send_message(target_uid, f"{header}\n{txt}" if txt else header)
+        return "text"
+
+    if ctype in ("photo", "video", "document", "audio", "voice", "animation"):
+        cap = f"{header}\n{txt}" if txt else header
+        try:
+            bot.copy_message(
+                chat_id=target_uid,
+                from_chat_id=message.chat.id,
+                message_id=message.message_id,
+                caption=cap,
+                parse_mode="HTML",
+            )
+        except Exception:
+            if ctype == "photo":
+                bot.send_photo(target_uid, message.photo[-1].file_id, caption=cap)
+            elif ctype == "video":
+                bot.send_video(target_uid, message.video.file_id, caption=cap)
+            elif ctype == "document":
+                bot.send_document(target_uid, message.document.file_id, caption=cap)
+            elif ctype == "audio":
+                bot.send_audio(target_uid, message.audio.file_id, caption=cap)
+            elif ctype == "voice":
+                bot.send_voice(target_uid, message.voice.file_id, caption=cap)
+            elif ctype == "animation":
+                bot.send_animation(target_uid, message.animation.file_id, caption=cap)
+        return ctype
+
+    if ctype == "sticker":
+        bot.send_message(target_uid, header)
+        bot.send_sticker(target_uid, message.sticker.file_id)
+        return "sticker"
+
+    bot.send_message(target_uid, header)
+    bot.copy_message(chat_id=target_uid, from_chat_id=message.chat.id, message_id=message.message_id)
+    return ctype
+
+
+def _send_user_item_to_topic(
+    target_uid: int,
+    message: types.Message,
+    dest_chat_id: int,
+    topic_id: int,
+    title_label: str,
+    map_name: str = "support_map",
+):
+    u = bot_data.get("known_users", {}).get(str(target_uid), {})
+    tg_u = message.from_user
+    u_name = u.get("name") or (f"{tg_u.first_name or ''} {tg_u.last_name or ''}".strip() if tg_u else "User") or "User"
+    raw_user = u.get("username") or (tg_u.username if tg_u else "")
+    u_user = f"@{raw_user}" if raw_user else "—"
+    u_plan = u.get("plan", "FREE")
+
+    header_text = (
+        f"{title_label}\n"
+        f"📋 <b>အကြောင်းအရာ:</b>\n"
+        f"• Name: {u_name} ({u_user})\n"
+        f"• User ID: <code>{target_uid}</code>\n"
+        f"• Plan: <b>{u_plan}</b>"
+    )
+
+    send_kwargs = {"parse_mode": "HTML"}
+    if topic_id and int(topic_id) != 0:
+        send_kwargs["message_thread_id"] = int(topic_id)
+
+    ctype = message.content_type
+    raw_txt = (message.text or message.caption or "").strip()
+
+    if ctype == "text":
+        msg_section = (
+            f"\n━━━━━━━━━━━━━━\n"
+            f"💬 <b>User Massage:</b>\n"
+            f"<blockquote>{raw_txt}</blockquote>"
+            if raw_txt
+            else f"\n━━━━━━━━━━━━━━\n💬 <b>User Massage:</b> <i>(စာသားမပါပါ)</i>"
+        )
+        sent = bot.send_message(int(dest_chat_id), f"{header_text}{msg_section}", **send_kwargs)
+        with _data_lock:
+            bot_data.setdefault(map_name, {})[str(sent.message_id)] = target_uid
+        save_data(bot_data, immediate_supabase=True)
+        return sent, sent
+
+    combined_cap = (
+        f"{header_text}\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"💬 <b>User Massage:</b>\n"
+        f"<blockquote>{raw_txt}</blockquote>"
+        if raw_txt
+        else f"{header_text}\n━━━━━━━━━━━━━━\n💬 <b>User Massage:</b> <i>(Media File ပေးပို့ထားပါသည်)</i>"
+    )
+    copy_kwargs = {
+        "chat_id": int(dest_chat_id),
+        "from_chat_id": message.chat.id,
+        "message_id": message.message_id,
+    }
+    if topic_id and int(topic_id) != 0:
+        copy_kwargs["message_thread_id"] = int(topic_id)
+
+    if ctype in ("photo", "video", "document", "audio", "voice", "animation"):
+        try:
+            copied = bot.copy_message(**copy_kwargs, caption=combined_cap, parse_mode="HTML")
+            with _data_lock:
+                bot_data.setdefault(map_name, {})[str(copied.message_id)] = target_uid
+            save_data(bot_data, immediate_supabase=True)
+            return copied, copied
+        except Exception:
+            pass
+
+    try:
+        copied = bot.copy_message(**copy_kwargs)
+    except Exception:
+        copied = bot.forward_message(**copy_kwargs)
+
+    info_sent = bot.send_message(int(dest_chat_id), combined_cap, **send_kwargs)
+    with _data_lock:
+        target_map = bot_data.setdefault(map_name, {})
+        target_map[str(copied.message_id)] = target_uid
+        target_map[str(info_sent.message_id)] = target_uid
+    save_data(bot_data, immediate_supabase=True)
+    return copied, info_sent
+
+
+def _forward_to_owner_topic(
+    target_uid: int,
+    actor_id: int,
+    note_text: str = "",
+    user_msg_text: str = "",
+    source_message: Optional[types.Message] = None,
+):
+    if not ADMIN_GROUP_ID or int(ADMIN_GROUP_ID) == 0:
+        return None
+
+    u = bot_data.get("known_users", {}).get(str(target_uid), {})
+    src_u = source_message.from_user if source_message else None
+    u_name = u.get("name") or (f"{src_u.first_name or ''} {src_u.last_name or ''}".strip() if src_u else "User") or "User"
+    raw_user = u.get("username") or (src_u.username if src_u else "")
+    u_user = f"@{raw_user}" if raw_user else "—"
+    u_plan = u.get("plan", "FREE")
+
+    user_block = f"\n• <b>User Message:</b> <blockquote>{user_msg_text}</blockquote>" if user_msg_text else ""
+    note_block = f"\n📝 <b>Admin မှာကြားချက်:</b> <blockquote>{note_text}</blockquote>" if note_text else ""
+
+    text = (
+        f"🚨 <b>Escalated to Owner</b>\n"
+        f"• <b>User:</b> {u_name} ({u_user})\n"
+        f"• <b>User ID:</b> <code>{target_uid}</code>\n"
+        f"• <b>Plan:</b> <b>{u_plan}</b>\n"
+        f"• <b>Escalated by:</b> <code>{actor_id}</code>"
+        f"{note_block}{user_block}\n"
+        f"<i>ဤ message ကို Reply လုပ်ပြီး စာ/ပုံ/ဖိုင်/media ပို့ပါက User ဆီ ရောက်ပါမည်။</i>"
+    )
+
+    kwargs = {"parse_mode": "HTML"}
+    if OWNER_TOPIC_ID and int(OWNER_TOPIC_ID) != 0:
+        kwargs["message_thread_id"] = int(OWNER_TOPIC_ID)
+
+    copied_media = None
+    if source_message is not None and source_message.content_type != "text":
+        copy_kwargs = {
+            "chat_id": int(ADMIN_GROUP_ID),
+            "from_chat_id": source_message.chat.id,
+            "message_id": source_message.message_id,
+        }
+        if OWNER_TOPIC_ID and int(OWNER_TOPIC_ID) != 0:
+            copy_kwargs["message_thread_id"] = int(OWNER_TOPIC_ID)
+        try:
+            copied_media = bot.copy_message(**copy_kwargs)
+        except Exception:
+            copied_media = None
+
+    sent = bot.send_message(int(ADMIN_GROUP_ID), text, **kwargs)
+    with _data_lock:
+        case_map = bot_data.setdefault("owner_case_map", {})
+        case_map[str(sent.message_id)] = target_uid
+        if copied_media is not None:
+            case_map[str(copied_media.message_id)] = target_uid
+    save_data(bot_data, immediate_supabase=True)
+    return sent
+        
