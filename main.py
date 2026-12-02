@@ -1126,4 +1126,212 @@ def handle_slip_decision(call):
             pass
 
     bot.answer_callback_query(call.id, "Done")
+@bot.message_handler(commands=["ban"])
+def handle_ban_cmd(message):
+    if not check_admin_permission(message.from_user.id, "can_ban_spam"):
+        bot.reply_to(message, "❌ ခွင့်ပြုချက် မရှိပါ။")
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        bot.reply_to(message, "အသုံးပြုပုံ: <code>/ban user_id</code>")
+        return
+    target_id = int(parts[1])
+    if target_id == OWNER_ID:
+        bot.reply_to(message, "⚠️ Owner ကို Ban လို့မရပါ။")
+        return
+    banned = bot_data.setdefault("banned_users", [])
+    if target_id not in banned:
+        banned.append(target_id)
+        save_data(bot_data, immediate_supabase=True)
+    bot.reply_to(message, f"🚫 User <code>{target_id}</code> ကို Ban လိုက်ပါပြီ။")
+
+
+@bot.message_handler(commands=["unban"])
+def handle_unban_cmd(message):
+    if not check_admin_permission(message.from_user.id, "can_ban_spam"):
+        bot.reply_to(message, "❌ ခွင့်ပြုချက် မရှိပါ။")
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        bot.reply_to(message, "အသုံးပြုပုံ: <code>/unban user_id</code>")
+        return
+    target_id = int(parts[1])
+    banned = bot_data.setdefault("banned_users", [])
+    if target_id in banned:
+        banned.remove(target_id)
+        save_data(bot_data, immediate_supabase=True)
+    bot.reply_to(message, f"✅ User <code>{target_id}</code> ကို Unban လိုက်ပါပြီ။")
+
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text in ("📩 Support", "💬 Chat with Admin"))
+def handle_support_menu(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    register_or_update_user(message.from_user)
+
+    if message.text == "📩 Support":
+        _user_states[uid] = {"step": "WAITING_SUPPORT", "route": "support"}
+        owner_user = (bot_data.get("settings", {}).get("support_username") or "boostmmowner").lstrip("@")
+        bot.send_message(
+            message.chat.id,
+            f"📩 <b>Support & Owner Contact</b>\n"
+            f"• Owner: <b>@{owner_user}</b>\n\n"
+            f"စာ၊ ပုံ၊ ဗီဒီယို၊ ဖိုင်၊ voice၊ sticker အစရှိသည်တို့ကို ဤ Chat ထဲတွင် ပို့နိုင်ပါသည်။\n"
+            f"<i>ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ။</i>",
+        )
+    else:
+        _user_states[uid] = {"step": "WAITING_SUPPORT", "route": "admin_chat"}
+        bot.send_message(
+            message.chat.id,
+            f"💬 <b>Chat with Admin</b>\n\n{get_notification_text('support_prompt')}\n\n"
+            f"<i>ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ။</i>",
+        )
+
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == "📜 Policy")
+def handle_policy(message):
+    if is_user_banned(message.from_user.id):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    bot.send_message(message.chat.id, get_notification_text("policy_msg"))
+
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and _user_states.get(m.from_user.id, {}).get("step") == "WAITING_SUPPORT",
+    content_types=["text", "photo", "video", "document", "audio", "voice", "animation", "sticker", "video_note", "location", "contact"],
+)
+def handle_user_support_message(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        _user_states.pop(uid, None)
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    route = _user_states.get(uid, {}).get("route", "admin_chat")
+    register_or_update_user(message.from_user)
+
+    if not ADMIN_GROUP_ID or int(ADMIN_GROUP_ID) == 0:
+        _user_states.pop(uid, None)
+        bot.send_message(message.chat.id, "❌ ADMIN_GROUP_ID မသတ်မှတ်ရသေးပါ။")
+        return
+
+    try:
+        if route == "support":
+            _send_user_item_to_topic(
+                target_uid=uid,
+                message=message,
+                dest_chat_id=int(ADMIN_GROUP_ID),
+                topic_id=int(OWNER_TOPIC_ID or 0),
+                title_label="📩 <b>Support / Owner Contact</b>",
+                map_name="owner_case_map",
+            )
+            _user_states.pop(uid, None)
+            bot.send_message(message.chat.id, "✅ Owner Topic သို့ ပို့ပြီးပါပြီ။")
+        else:
+            _send_user_item_to_topic(
+                target_uid=uid,
+                message=message,
+                dest_chat_id=int(ADMIN_GROUP_ID),
+                topic_id=int(ADMIN_CHAT_ID or 0),
+                title_label="💬 <b>Chat with Admin</b>",
+                map_name="support_map",
+            )
+            _user_states.pop(uid, None)
+            bot.send_message(message.chat.id, "✅ Admin Topic သို့ ပို့ပြီးပါပြီ။")
+    except Exception as e:
+        _user_states.pop(uid, None)
+        bot.send_message(message.chat.id, f"❌ ပို့ရာတွင် Error တက်ပါသည်: <code>{e}</code>")
+
+
+@bot.message_handler(commands=["escalate", "owner"])
+def handle_escalate(message):
+    actor_id = message.from_user.id
+    if actor_id != OWNER_ID and not check_admin_permission(actor_id, "can_reply_support"):
+        bot.reply_to(message, "❌ ခွင့်ပြုချက် မရှိပါ။")
+        return
+
+    target_uid = None
+    user_msg_text = ""
+    source_msg = None
+
+    if message.reply_to_message:
+        rep = message.reply_to_message
+        source_msg = rep
+        rep_id = str(rep.message_id)
+        mapped = bot_data.get("support_map", {}).get(rep_id) or bot_data.get("owner_case_map", {}).get(rep_id)
+        target_uid = int(mapped) if mapped is not None else _extract_uid_from_message(rep)
+        user_msg_text = (rep.text or rep.caption or "").strip()
+
+    parts = (message.text or "").split(maxsplit=1)
+    arg_str = parts[1].strip() if len(parts) >= 2 else ""
+    note = ""
+
+    if not target_uid:
+        if arg_str:
+            id_and_note = arg_str.split(maxsplit=1)
+            if id_and_note[0].isdigit():
+                target_uid = int(id_and_note[0])
+                note = id_and_note[1].strip() if len(id_and_note) >= 2 else ""
+    else:
+        note = arg_str
+
+    if not target_uid:
+        bot.reply_to(
+            message,
+            "⚠️ Message ကို Reply လုပ်ပြီး <code>/escalate</code> (သို့မဟုတ် <code>/escalate မှာကြားချက်</code>) ရိုက်ပါ\n"
+            "သို့မဟုတ် <code>/escalate &lt;user_id&gt; [မှာကြားချက်]</code> ရိုက်ပါ။",
+        )
+        return
+
+    sent = _forward_to_owner_topic(
+        target_uid=target_uid,
+        actor_id=actor_id,
+        note_text=note,
+        user_msg_text=user_msg_text,
+        source_message=source_msg,
+    )
+    if sent:
+        status_msg = "မှာကြားချက်နှင့်အတူ " if note else ""
+        bot.reply_to(message, f"✅ User <code>{target_uid}</code> ကို {status_msg}Owner Topic ထံ လွှဲပြီးပါပြီ။")
+    else:
+        bot.reply_to(message, "❌ ADMIN_GROUP_ID မသတ်မှတ်ရသေးပါ။")
+
+
+@bot.message_handler(
+    func=lambda m: (
+        m.reply_to_message is not None
+        and (m.from_user.id == OWNER_ID or check_admin_permission(m.from_user.id, "can_reply_support"))
+    ),
+    content_types=["text", "photo", "video", "document", "audio", "voice", "animation", "sticker"],
+)
+def handle_admin_or_owner_reply(message):
+    rep = message.reply_to_message
+    rep_id = str(rep.message_id)
+
+    owner_uid = bot_data.get("owner_case_map", {}).get(rep_id)
+    if owner_uid is not None:
+        try:
+            kind = _send_to_user(int(owner_uid), message, prefix="Owner Reply")
+            bot.reply_to(message, f"✅ User <code>{owner_uid}</code> ဆီ ({kind}) ပြန်ပို့ပြီးပါပြီ။")
+        except Exception as e:
+            bot.reply_to(message, f"❌ Error: <code>{e}</code>")
+        return
+
+    sup_uid = bot_data.get("support_map", {}).get(rep_id)
+    if sup_uid is not None:
+        try:
+            kind = _send_to_user(int(sup_uid), message, prefix="Admin Reply")
+            bot.reply_to(message, f"✅ User <code>{sup_uid}</code> ဆီ ({kind}) ပြန်ပို့ပြီးပါပြီ။")
+        except Exception as e:
+            bot.reply_to(message, f"❌ Error: <code>{e}</code>")
+        return
+
+    fallback_uid = _extract_uid_from_message(rep)
+    if fallback_uid is not None:
+        try:
+            kind = _send_to_user(fallback_uid, message, prefix="Reply")
+            bot.reply_to(message, f"✅ User <code>{fallback_uid}</code> ဆီ ({kind}) ပြန်ပို့ပြီးပါပြီ။")
+        except Exception as e:
+            bot.reply_to(message, f"❌ Error: <code>{e}</code>")
     
