@@ -239,4 +239,136 @@ def get_notification_text(key: str, **kwargs) -> str:
 bot_data = load_data()
 save_data(bot_data, immediate_supabase=True)
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
+def call_subscription_webhook_by_email(
+    email: str,
+    plan: str,
+    duration_days: int = 30,
+    status: Optional[str] = None,
+) -> dict:
+    """App Email ရှိမှသာ Email ဖြင့် Webhook ပို့သည်။ telegramId fallback မသုံးပါ။"""
+    cleaned_email = (email or "").strip().lower()
+    if not is_valid_email(cleaned_email):
+        return {"success": False, "error": "App Email မရှိသေးပါ (Not Linked)"}
 
+    if not WEBHOOK_URL:
+        return {"success": False, "error": "WEBHOOK_URL not set"}
+
+    plan_upper = str(plan).strip().upper()
+    if plan_upper not in ("FREE", "PRO", "VIP"):
+        return {"success": False, "error": f"Invalid plan: {plan_upper}"}
+
+    resolved_status = (status or ("ACTIVE" if plan_upper != "FREE" else "EXPIRED")).strip().upper()
+    if resolved_status not in ("ACTIVE", "EXPIRED"):
+        resolved_status = "ACTIVE"
+
+    payload = {
+        "email": cleaned_email,
+        "plan": plan_upper,
+        "status": resolved_status,
+        "startDate": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "durationDays": int(duration_days),
+    }
+
+    headers = {"Content-Type": "application/json"}
+    if WEBHOOK_SECRET:
+        headers["X-Webhook-Secret"] = WEBHOOK_SECRET
+
+    try:
+        resp = requests.post(WEBHOOK_URL, headers=headers, json=payload, timeout=15)
+        print(f"[Webhook Status] {resp.status_code} | Payload: {payload}")
+        print(f"[Webhook Response] {resp.text}")
+        try:
+            data = resp.json()
+        except Exception:
+            data = {}
+
+        if resp.status_code in (200, 201) and data.get("ok", True):
+            return {"success": True, "data": data, "email": cleaned_email}
+
+        err_msg = data.get("error") or resp.text or f"HTTP {resp.status_code}"
+        return {"success": False, "error": f"HTTP {resp.status_code}: {err_msg}", "data": data}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def check_admin_permission(user_id: int, perm_key: str) -> bool:
+    if user_id == OWNER_ID:
+        return True
+    uid_str = str(user_id)
+    adm_cfg = bot_data.get("admin_config", {})
+    admins = adm_cfg.get("admins", {})
+    if uid_str not in admins:
+        return False
+    adm = admins[uid_str]
+    if isinstance(adm, dict):
+        return bool(adm.get(perm_key, adm_cfg.get("global_permissions", {}).get(perm_key, False)))
+    return False
+
+
+def is_user_banned(user_id: int) -> bool:
+    return int(user_id) in bot_data.get("banned_users", [])
+
+
+def register_or_update_user(tg_user) -> dict:
+    uid = tg_user.id
+    uid_str = str(uid)
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    full_name = f"{tg_user.first_name or ''} {tg_user.last_name or ''}".strip() or "User"
+    username = tg_user.username or ""
+
+    known = bot_data.setdefault("known_users", {})
+    if uid_str not in known or not isinstance(known[uid_str], dict):
+        known[uid_str] = {
+            "id": uid,
+            "name": full_name,
+            "username": username,
+            "plan": "FREE",
+            "expires_at": "",
+            "email": "",
+            "last_seen": now_str,
+        }
+    else:
+        u = known[uid_str]
+        u["name"] = full_name
+        u["username"] = username
+        u["last_seen"] = now_str
+        u.setdefault("plan", "FREE")
+        u.setdefault("expires_at", "")
+        u.setdefault("email", "")
+
+    save_data(bot_data, immediate_supabase=True)
+    return known[uid_str]
+
+
+def set_user_linked_email(uid: int, tg_user, email_val: str) -> dict:
+    u_rec = register_or_update_user(tg_user)
+    u_rec["email"] = email_val.strip().lower()
+    save_data(bot_data, immediate_supabase=True)
+    return u_rec
+
+
+def _format_user_label(uid_str: str) -> str:
+    u = bot_data.get("known_users", {}).get(str(uid_str), {})
+    name = u.get("name") or "User"
+    uname = f"@{u['username']}" if u.get("username") else "—"
+    return f"{name} ({uname}) [<code>{uid_str}</code>]"
+
+
+def build_profile_view(uid: int, u: dict) -> tuple[str, types.InlineKeyboardMarkup]:
+    exp = u.get("expires_at") or "—"
+    linked_email = (u.get("email") or "").strip().lower()
+    email_display = f"<code>{linked_email}</code>" if is_valid_email(linked_email) else "<i>မရှိသေးပါ (Not Linked)</i>"
+    btn_label = "🔄 Change Email" if is_valid_email(linked_email) else "🔗 Link App Account"
+
+    text = (
+        f"{em('gem')} <b>Profile Info</b>\n"
+        f"• Name: {u.get('name', '')}\n"
+        f"• Telegram ID: <code>{uid}</code>\n"
+        f"• Plan: <b>{u.get('plan', 'FREE')}</b>\n"
+        f"• Expires: <code>{exp}</code>\n"
+        f"• App Email: {email_display}"
+    )
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton(btn_label, callback_data="link_account"))
+    return text, markup
+    
