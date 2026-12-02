@@ -884,4 +884,246 @@ def handle_referral(message):
         f"• Pro Target: <b>{st.get('pro_ref_target', '12')}</b> ယောက် | VIP Target: <b>{st.get('vip_ref_target', '20')}</b> ယောက်\n"
         f"• Link: <code>{ref_link}</code>",
         )
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.text == f"{em('gem')} Buy Plan")
+def handle_buy_plan(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    u = register_or_update_user(message.from_user)
+    st = bot_data.get("settings", {})
+    msg_text = get_notification_text("buy_plan_msg")
+    linked_email = (u.get("email") or "").strip().lower()
+    email_line = f"\n🔗 Linked Email: <code>{linked_email}</code>" if is_valid_email(linked_email) else "\n🔗 Linked Email: <i>Not Linked</i>"
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton(f"{em('pro')} Pro Plan — {st.get('pro_price', '')}", callback_data="choose_plan_PRO"),
+        types.InlineKeyboardButton(f"{em('vip')} VIP Plan — {st.get('vip_price', '')}", callback_data="choose_plan_VIP"),
+    )
+    bot.send_message(message.chat.id, f"{msg_text}{email_line}", reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("choose_plan_"))
+def handle_choose_plan(call):
+    uid = call.from_user.id
+    if is_user_banned(uid):
+        bot.answer_callback_query(call.id, get_notification_text("banned_msg"), show_alert=True)
+        return
+    plan = call.data.replace("choose_plan_", "", 1)
+    st = bot_data.get("settings", {})
+    u = register_or_update_user(call.from_user)
+    saved_email = (u.get("email") or "").strip().lower()
+    bot.answer_callback_query(call.id)
+
+    pay_info = (
+        f"✅ Selected Plan: <b>{plan}</b>\n"
+        f"• {em('kpay')} KPay: <code>{st.get('kpay_phone', '')}</code> ({st.get('kpay_name', '')})\n"
+        f"• {em('wave')} Wave: <code>{st.get('wave_phone', '')}</code> ({st.get('wave_name', '')})\n"
+        f"• Note: {st.get('payment_note', '')}\n\n"
+    )
+
+    if is_valid_email(saved_email):
+        _user_states[uid] = {"step": "WAITING_SLIP", "plan": plan, "email": saved_email}
+        kb = types.InlineKeyboardMarkup().add(
+            types.InlineKeyboardButton("✏️ Change Email", callback_data=f"buy_change_email_{plan}")
+        )
+        bot.send_message(
+            call.message.chat.id,
+            f"{pay_info}📧 ချိတ်ဆက်ထားသော Email: <code>{saved_email}</code>\n"
+            f"ယခု ငွေလွှဲ <b>Screenshot ဓာတ်ပုံ</b> ပို့ပေးပါ (Email ပြောင်းလိုပါက အောက်ပါခလုတ်နှိပ်ပါ)။",
+            reply_markup=kb,
+        )
+    else:
+        _user_states[uid] = {"step": "WAITING_EMAIL", "plan": plan}
+        bot.send_message(
+            call.message.chat.id,
+            f"{pay_info}ကျေးဇူးပြု၍ App တွင် အသုံးပြုထားသော <b>Email</b> ကို ရိုက်ပို့ပါ။ (ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)",
+        )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("buy_change_email_"))
+def handle_buy_change_email(call):
+    uid = call.from_user.id
+    plan = call.data.replace("buy_change_email_", "", 1)
+    _user_states[uid] = {"step": "USER_LINK_EMAIL", "next_plan": plan}
+    bot.answer_callback_query(call.id)
+    bot.send_message(call.message.chat.id, get_notification_text("link_account_prompt"))
+
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and _user_states.get(m.from_user.id, {}).get("step") == "WAITING_EMAIL",
+    content_types=["text"],
+)
+def handle_user_email(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        _user_states.pop(uid, None)
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    email = (message.text or "").strip().lower()
+    if not is_valid_email(email):
+        bot.reply_to(message, "❌ မှန်ကန်သော Email လိပ်စာ ရိုက်ထည့်ပါ။ (ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)")
+        return
+    u_rec = set_user_linked_email(uid, message.from_user, email)
+    prev = _user_states.get(uid, {})
+    _user_states[uid] = {
+        "step": "WAITING_SLIP",
+        "plan": prev.get("plan", "PRO"),
+        "email": u_rec["email"],
+    }
+    bot.send_message(
+        message.chat.id,
+        f"✅ Email: <code>{email}</code> (Profile ထဲတွင် သိမ်းဆည်းပြီးပါပြီ)\nယခု ငွေလွှဲ <b>Screenshot ဓာတ်ပုံ</b> ပို့ပေးပါ။ (ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)",
+    )
+
+
+@bot.message_handler(
+    func=lambda m: m.chat.type == "private" and _user_states.get(m.from_user.id, {}).get("step") == "WAITING_SLIP",
+    content_types=["photo"],
+)
+def handle_user_slip(message):
+    uid = message.from_user.id
+    if is_user_banned(uid):
+        _user_states.pop(uid, None)
+        bot.reply_to(message, get_notification_text("banned_msg"))
+        return
+    state = _user_states.pop(uid, {})
+    plan = state.get("plan", "PRO")
+    u = register_or_update_user(message.from_user)
+    email = (state.get("email") or u.get("email") or "").strip().lower()
+    if is_valid_email(email) and email != u.get("email"):
+        u["email"] = email
+        save_data(bot_data, immediate_supabase=True)
+
+    if not ADMIN_GROUP_ID:
+        bot.send_message(
+            message.chat.id,
+            "❌ ADMIN_GROUP_ID မသတ်မှတ်ရသေးသဖြင့် Slip ပို့မရပါ။ Admin ကို ဆက်သွယ်ပါ။",
+            reply_markup=main_menu_keyboard(uid),
+        )
+        return
+
+    photo_id = message.photo[-1].file_id
+    caption = (
+        f"🧾 <b>New Payment Slip</b>\n"
+        f"• User: {u.get('name')} (@{u.get('username')})\n"
+        f"• User ID: <code>{uid}</code>\n"
+        f"• Plan: <b>{plan}</b>\n"
+        f"• Email: <code>{email or '—'}</code>"
+    )
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("✅ Approve", callback_data=f"slip_app_{uid}_{plan}"),
+        types.InlineKeyboardButton("❌ Reject", callback_data=f"slip_rej_{uid}_{plan}"),
+        types.InlineKeyboardButton("⚠️ ငွေမလုံလောက်ပါ", callback_data=f"slip_low_{uid}_{plan}"),
+        types.InlineKeyboardButton("🚫 Spam/Ban", callback_data=f"slip_ban_{uid}_{plan}"),
+    )
+    try:
+        kwargs = {"caption": caption, "reply_markup": markup}
+        if OWNER_TOPIC_ID:
+            kwargs["message_thread_id"] = int(OWNER_TOPIC_ID)
+        bot.send_photo(int(ADMIN_GROUP_ID), photo_id, **kwargs)
+        bot.send_message(
+            message.chat.id,
+            get_notification_text("slip_submitted_msg", plan=plan, email=email),
+            reply_markup=main_menu_keyboard(uid),
+        )
+    except Exception as e:
+        bot.send_message(
+            message.chat.id,
+            f"❌ Slip ပို့ရာတွင် Error တက်ပါသည်: <code>{e}</code>",
+            reply_markup=main_menu_keyboard(uid),
+        )
+
+
+@bot.callback_query_handler(
+    func=lambda call: call.data.startswith(("slip_app_", "slip_rej_", "slip_low_", "slip_ban_"))
+)
+def handle_slip_decision(call):
+    uid_actor = call.from_user.id
+    parts = call.data.split("_")
+    action = parts[1]
+    target_uid = int(parts[2])
+    plan = (parts[3] if len(parts) > 3 else "PRO").strip().upper()
+
+    perm_needed = "can_approve" if action == "app" else ("can_ban_spam" if action == "ban" else "can_reject")
+    if not check_admin_permission(uid_actor, perm_needed):
+        bot.answer_callback_query(call.id, "❌ ခွင့်ပြုချက် မရှိပါ။", show_alert=True)
+        return
+
+    target_str = str(target_uid)
+    user_info = bot_data.setdefault("known_users", {}).setdefault(
+        target_str,
+        {"id": target_uid, "name": "User", "username": "", "plan": "FREE", "expires_at": "", "email": ""},
+    )
+
+    if action == "app":
+        user_info["plan"] = plan
+        user_info["expires_at"] = "30 Days Active"
+        save_data(bot_data, immediate_supabase=True)
+
+        linked_email = (user_info.get("email") or "").strip().lower()
+        if is_valid_email(linked_email):
+            wh_res = call_subscription_webhook_by_email(linked_email, plan, 30)
+            if wh_res.get("success"):
+                wh_note = f"\n🌐 App Webhook: <b>Updated ({linked_email})</b>"
+            else:
+                wh_note = f"\n⚠️ App Webhook မရပါ ({linked_email}): <code>{wh_res.get('error', '')}</code>"
+        else:
+            wh_note = "\n⚠️ App Email မရှိသေးပါ (Webhook မပို့ပါ)"
+
+        bot.edit_message_caption(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            caption=(call.message.caption or "") + f"\n\n✅ <b>APPROVED</b> by <code>{uid_actor}</code>{wh_note}",
+        )
+        try:
+            bot.send_message(target_uid, get_notification_text("slip_approved_msg", plan=plan))
+        except Exception:
+            pass
+
+    elif action == "low":
+        save_data(bot_data, immediate_supabase=True)
+        bot.edit_message_caption(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            caption=(call.message.caption or "") + f"\n\n⚠️ <b>INSUFFICIENT AMOUNT</b> by <code>{uid_actor}</code>",
+        )
+        try:
+            bot.send_message(target_uid, get_notification_text("slip_low_msg", plan=plan))
+        except Exception:
+            pass
+
+    elif action == "ban":
+        if target_uid == OWNER_ID:
+            bot.answer_callback_query(call.id, "⚠️ Owner ကို Ban လို့မရပါ။", show_alert=True)
+            return
+        banned = bot_data.setdefault("banned_users", [])
+        if target_uid not in banned:
+            banned.append(target_uid)
+        save_data(bot_data, immediate_supabase=True)
+        bot.edit_message_caption(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            caption=(call.message.caption or "") + f"\n\n🚫 <b>SPAM / BANNED</b> by <code>{uid_actor}</code>",
+        )
+        try:
+            bot.send_message(target_uid, get_notification_text("banned_msg"))
+        except Exception:
+            pass
+
+    else:
+        save_data(bot_data, immediate_supabase=True)
+        bot.edit_message_caption(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            caption=(call.message.caption or "") + f"\n\n❌ <b>REJECTED</b> by <code>{uid_actor}</code>",
+        )
+        try:
+            bot.send_message(target_uid, get_notification_text("slip_rejected_msg", plan=plan))
+        except Exception:
+            pass
+
+    bot.answer_callback_query(call.id, "Done")
     
