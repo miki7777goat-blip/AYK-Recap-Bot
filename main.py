@@ -371,4 +371,172 @@ def build_profile_view(uid: int, u: dict) -> tuple[str, types.InlineKeyboardMark
     markup = types.InlineKeyboardMarkup()
     markup.add(types.InlineKeyboardButton(btn_label, callback_data="link_account"))
     return text, markup
+def main_menu_keyboard(user_id: int) -> types.ReplyKeyboardMarkup:
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    markup.add(
+        types.KeyboardButton("👤 Profile"),
+        types.KeyboardButton(f"{em('gem')} Buy Plan"),
+        types.KeyboardButton("🎁 Referral"),
+        types.KeyboardButton("💬 Chat with Admin"),
+        types.KeyboardButton("📩 Support"),
+        types.KeyboardButton("📜 Policy"),
+    )
+    if user_id == OWNER_ID:
+        markup.add(types.KeyboardButton("⚙️ Owner Menu"))
+    return markup
+
+
+def single_admin_perm_keyboard(aid_str: str, adm: dict) -> types.InlineKeyboardMarkup:
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    perms = [
+        ("can_approve", "Approve"),
+        ("can_reject", "Reject"),
+        ("can_ban_spam", "Spam/Ban"),
+        ("can_reply_support", "Support Reply"),
+    ]
+    for key, label in perms:
+        status = "✅ ON" if adm.get(key, False) else "❌ OFF"
+        markup.add(
+            types.InlineKeyboardButton(
+                f"{label}: {status}",
+                callback_data=f"adm_toggle_{key}_{aid_str}",
+            )
+        )
+    markup.add(types.InlineKeyboardButton("🔙 Back", callback_data="adm_menu"))
+    return markup
+
+
+def notification_mgmt_keyboard() -> types.InlineKeyboardMarkup:
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    for key, label in NOTIFICATION_LABELS.items():
+        markup.add(types.InlineKeyboardButton(f"✏️ {label}", callback_data=f"notif_edit_{key}"))
+    markup.add(
+        types.InlineKeyboardButton("🔄 Reset Defaults", callback_data="notif_reset_all"),
+        types.InlineKeyboardButton("🔙 Owner Menu", callback_data="back_owner_panel"),
+    )
+    return markup
+
+
+def build_notification_summary_text() -> str:
+    nf = bot_data.get("notifications", {})
+    lines = ["🔔 <b>Bot Notification Management</b>\n<i>အောက်ပါ ခလုတ်များမှ Message တစ်ခုချင်းစီကို Edit လုပ်နိုင်ပါသည်:</i>\n"]
+    for key, label in NOTIFICATION_LABELS.items():
+        val = nf.get(key, DEFAULT_DATA["notifications"].get(key, ""))
+        lines.append(f"• <b>{label}</b> (<code>{key}</code>):\n  <code>{val}</code>")
+    return "\n".join(lines)
+
+
+def build_owner_panel_text() -> str:
+    st = bot_data.get("settings", {})
+    known_cnt = len(bot_data.get("known_users", {}))
+    banned_cnt = len(bot_data.get("banned_users", []))
+    admin_cnt = len(bot_data.get("admin_config", {}).get("admins", {}))
+    supa_status = "🟢 Connected" if supabase_enabled() else "🔴 Disconnected"
+    owner_tid = OWNER_TOPIC_ID or "Default"
+    admin_tid = ADMIN_CHAT_ID or "Default"
+
+    return (
+        "⚙️ <b>Owner Control Panel</b>\n"
+        f"• Supabase Sync ({SUPABASE_TABLE}): <b>{supa_status}</b>\n"
+        f"• {em('kpay')} KPay: <code>{st.get('kpay_phone', '')}</code> ({st.get('kpay_name', '')})\n"
+        f"• {em('wave')} Wave: <code>{st.get('wave_phone', '')}</code> ({st.get('wave_name', '')})\n"
+        f"• Pay Note: {st.get('payment_note', '')}\n"
+        f"• {em('pro')} Pro Price: <b>{st.get('pro_price', '')}</b>\n"
+        f"• {em('vip')} VIP Price: <b>{st.get('vip_price', '')}</b>\n"
+        f"• Ref Rate: <b>{st.get('ref_rate', '')}</b>\n"
+        f"• Pro Ref Target: <b>{st.get('pro_ref_target', '12')}</b> ယောက် | VIP Ref Target: <b>{st.get('vip_ref_target', '20')}</b> ယောက်\n"
+        f"• Support / Owner: @{st.get('support_username', 'boostmmowner')}\n"
+        f"• Owner Topic ID: <code>{owner_tid}</code> | Admin Chat Topic ID: <code>{admin_tid}</code>\n\n"
+        f"👥 Users: <b>{known_cnt}</b> | 🚫 Banned: <b>{banned_cnt}</b> | 👮 Admins: <b>{admin_cnt}</b>"
+    )
+
+
+def owner_panel_keyboard() -> types.InlineKeyboardMarkup:
+    st = bot_data.get("settings", {})
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton(f"{em('kpay')} Edit KPay", callback_data="edit_kpay"),
+        types.InlineKeyboardButton(f"{em('wave')} Edit Wave", callback_data="edit_wave"),
+        types.InlineKeyboardButton("📝 Edit Pay Note", callback_data="edit_pay_note"),
+        types.InlineKeyboardButton(f"{em('pro')} Edit Pro Price", callback_data="edit_pro_price"),
+        types.InlineKeyboardButton(f"{em('vip')} Edit VIP Price", callback_data="edit_vip_price"),
+        types.InlineKeyboardButton(f"🎯 Ref Rate ({st.get('ref_rate', '')})", callback_data="edit_ref_rate"),
+        types.InlineKeyboardButton(
+            f"🏆 Pro/VIP Ref ({st.get('pro_ref_target', '12')}/{st.get('vip_ref_target', '20')})",
+            callback_data="edit_ref_targets",
+        ),
+        types.InlineKeyboardButton("👥 User Control", callback_data="uc_menu"),
+        types.InlineKeyboardButton("🔔 Notification Mgmt", callback_data="notif_menu"),
+        types.InlineKeyboardButton("👮 Admin Control", callback_data="adm_menu"),
+        types.InlineKeyboardButton("📢 Send Broadcast", callback_data="broadcast_start"),
+        types.InlineKeyboardButton("🛠 Edit Support", callback_data="edit_support"),
+        types.InlineKeyboardButton("🔄 Sync Supabase", callback_data="sync_supa_now"),
+        types.InlineKeyboardButton("👁 View Settings", callback_data="view_settings"),
+    )
+    return markup
+
+
+def _build_user_info_for_plan_step(uid_str: str) -> str:
+    u_rec = bot_data.get("known_users", {}).get(uid_str, {})
+    name = u_rec.get("name") or "User"
+    uname = f"@{u_rec['username']}" if u_rec.get("username") else "—"
+    cur_plan = u_rec.get("plan") or "FREE"
+    exp = u_rec.get("expires_at") or "—"
+    email_val = (u_rec.get("email") or "").strip().lower()
+    email_txt = f"<code>{email_val}</code>" if is_valid_email(email_val) else "<i>မရှိသေးပါ (Not Linked)</i>"
+    last_seen = u_rec.get("last_seen") or "—"
+
+    return (
+        f"👤 <b>User အချက်အလက်</b>\n"
+        f"• Name: {name} ({uname})\n"
+        f"• Telegram ID: <code>{uid_str}</code>\n"
+        f"• Current Plan: <b>{cur_plan}</b>\n"
+        f"• Expires: <code>{exp}</code>\n"
+        f"• App Email: {email_txt}\n"
+        f"• Last Seen: <code>{last_seen}</code>\n\n"
+        f"ပြောင်းလဲလိုသော Plan ကို ရွေးပါ သို့မဟုတ် ရိုက်ပို့ပါ (<code>FREE</code> / <code>PRO</code> / <code>VIP</code>):\n"
+        f"<i>(ပယ်ဖျက်လိုပါက /cancel ရိုက်ပါ)</i>"
+    )
+
+
+def _plan_select_keyboard(uid_str: str) -> types.InlineKeyboardMarkup:
+    kb = types.InlineKeyboardMarkup(row_width=3)
+    kb.add(
+        types.InlineKeyboardButton("FREE", callback_data=f"uc_pickplan_{uid_str}_FREE"),
+        types.InlineKeyboardButton("PRO", callback_data=f"uc_pickplan_{uid_str}_PRO"),
+        types.InlineKeyboardButton("VIP", callback_data=f"uc_pickplan_{uid_str}_VIP"),
+    )
+    return kb
+
+
+def _apply_owner_user_plan(uid_str: str, plan_upper: str) -> str:
+    target_uid_int = int(uid_str)
+    u_rec = bot_data.setdefault("known_users", {}).setdefault(
+        uid_str,
+        {"id": target_uid_int, "name": "User", "username": "", "plan": "FREE", "expires_at": "", "email": ""},
+    )
+    u_rec["plan"] = plan_upper
+    u_rec["expires_at"] = "—" if plan_upper == "FREE" else "30 Days Active"
+    save_data(bot_data, immediate_supabase=True)
+
+    linked_email = (u_rec.get("email") or "").strip().lower()
+    if is_valid_email(linked_email):
+        wh_res = call_subscription_webhook_by_email(
+            linked_email,
+            plan_upper,
+            duration_days=0 if plan_upper == "FREE" else 30,
+        )
+        if wh_res.get("success"):
+            wh_line = f"\n🌐 App Webhook: <b>Updated ({linked_email})</b>"
+        else:
+            wh_line = f"\n⚠️ App Webhook မရပါ ({linked_email}): <code>{wh_res.get('error', '')}</code>"
+    else:
+        wh_line = "\n⚠️ App Email မရှိသေးပါ (Webhook မပို့ပါ)"
+
+    try:
+        bot.send_message(target_uid_int, get_notification_text("plan_update_msg", plan=plan_upper))
+    except Exception:
+        pass
+
+    return f"✅ {_format_user_label(uid_str)} ၏ Plan ကို <b>{plan_upper}</b> သို့ ပြောင်းပြီးပါပြီ။{wh_line}"
     
